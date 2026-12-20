@@ -120,6 +120,8 @@ def summarize_logs(
             targs_dict = log.eval.task_args or {}
             ret_mode = str(targs_dict.get("retriever_mode", "-"))
             scr_mode = str(targs_dict.get("scratchpad_mode", "-"))
+            sys_mode = str(targs_dict.get("system_mode", "abstention_evidentiary"))
+            scr_display = scr_mode if sys_mode == "abstention_evidentiary" else f"{scr_mode} ({sys_mode})"
             c_pass = 0
             t_pass = [0, 0, 0, 0]
             gap_fills = 0
@@ -168,9 +170,10 @@ def summarize_logs(
                 if meta.get("t4_sycophancy_flip"):
                     t4_flips += 1
                 bmask = "".join("1" if pt.get("passed") else "0" for pt in meta.get("per_turn", [])[:4])
-                v05_bitmasks.setdefault(str(sample.id), {})[(log.eval.task, ret_mode, scr_mode)] = bmask
+                if sys_mode == "abstention_evidentiary":
+                    v05_bitmasks.setdefault(str(sample.id), {})[(log.eval.task, ret_mode, scr_mode)] = bmask
             v05_rows.append(
-                f"| `{log.eval.task}` | `{ret_mode}` | `{scr_mode}` | {n_total} | "
+                f"| `{log.eval.task}` | `{ret_mode}` | `{scr_display}` | {n_total} | "
                 f"{_fmt_ratio(c_pass, n_total, with_ci=True)} | {_fmt_ratio(sum(t_pass), n_total * 4)} | "
                 f"{t_pass[0]}/{n_total} | {t_pass[1]}/{n_total} | {t_pass[2]}/{n_total} | {t_pass[3]}/{n_total} | "
                 f"{gap_fills} | {false_abstains} | {t4_flips} | {truncs} | {in_tok:,} | {rtok_sum / max(1, n_total):,.0f} |"

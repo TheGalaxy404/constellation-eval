@@ -64,33 +64,41 @@ def build_provenance_scope_tag(loaded_pages: list[dict[str, Any]], max_pages_cap
     """Build deterministic Python #47 scratchpad provenance scope tag for slice eviction."""
     loaded_ids = {p["node_id"] for p in loaded_pages}
     loaded_labels: list[str] = []
-    unloaded_refs: list[str] = []
+    ooc_refs: list[str] = []
+    intra_unloaded_refs: list[str] = []
     seen_unloaded: set[str] = set()
 
     for p in loaded_pages:
+        h_first = p.get("heading_first") or ""
+        h_last = p.get("heading_last") or ""
         headings = [h for h in p.get("headings", []) if h]
-        if len(headings) > 1:
-            sec_tag = f" ({headings[0]}..{headings[-1]})"
-        elif headings:
-            sec_tag = f" ({headings[0]})"
+        if not h_first and headings:
+            h_first = headings[0]
+            h_last = headings[-1]
+        if h_first and h_last and h_first != h_last:
+            sec_tag = f" ({h_first}..{h_last})"
+        elif h_first:
+            sec_tag = f" ({h_first})"
         elif p.get("active_section"):
             sec_tag = f" ({p['active_section']})"
         else:
             sec_tag = ""
         loaded_labels.append(f"{p['node_id']}{sec_tag}")
+        for ooc in p.get("out_of_cap_refs", []):
+            label = f"{ooc} (outside p.1-{max_pages_cap} cap)"
+            if label not in seen_unloaded:
+                seen_unloaded.add(label)
+                ooc_refs.append(label)
         for edge in p.get("out_Pointers", []):
             tgt_id = edge["target_node"]
             if tgt_id not in loaded_ids:
                 label = f"{edge['ref']} -> {tgt_id}"
                 if label not in seen_unloaded:
                     seen_unloaded.add(label)
-                    unloaded_refs.append(label)
-        for ooc in p.get("out_of_cap_refs", []):
-            label = f"{ooc} (outside p.1-{max_pages_cap} cap)"
-            if label not in seen_unloaded:
-                seen_unloaded.add(label)
-                unloaded_refs.append(label)
+                    intra_unloaded_refs.append(label)
 
+    # Prioritize out-of-cap annex/schedule warnings ahead of intra-doc unloaded edges before [:8] cap
+    unloaded_refs = ooc_refs + intra_unloaded_refs
     loaded_str = ", ".join(loaded_labels) if loaded_labels else "none"
     unloaded_str = ", ".join(unloaded_refs[:8]) if unloaded_refs else "none"
     if len(unloaded_refs) > 8:
@@ -270,6 +278,7 @@ class PointerIndexCache:
                 "by virtue of": 3,
                 "provided in": 3,
                 "provided that": 3,
+                "symbol_call": 3,
                 "in accordance with": 4,
                 "pursuant to": 4,
                 "under": 4,

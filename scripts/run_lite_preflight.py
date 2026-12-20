@@ -109,6 +109,7 @@ def run_live_canary(
     max_tokens: int,
     budget_tokens: int,
     auto_load_lms: bool,
+    arm0_vanilla: bool = False,
 ) -> int:
     inspect_exe = ROOT_DIR / ".venv" / "Scripts" / "inspect.exe"
     if not inspect_exe.exists():
@@ -128,6 +129,39 @@ def run_live_canary(
                 check=True,
                 cwd=str(ROOT_DIR),
             )
+
+        if arm0_vanilla:
+            for arm_label, ret_m in (("Arm 0a (no_rag / closed_book)", "closed_book"), ("Arm 0b (naive flat RAG / unfiltered_topk)", "unfiltered_topk")):
+                print(f"\n=== [ARM 0 VANILLA] RUNNING v05_lite_eval {arm_label} (system_mode=baseline) ON {inspect_model} ===")
+                cmd_a0 = [
+                    str(inspect_exe),
+                    "eval",
+                    "src/tasks.py@v05_lite_eval",
+                    "-T",
+                    f"retriever_mode={ret_m}",
+                    "-T",
+                    "scratchpad_mode=epoxied",
+                    "-T",
+                    "system_mode=baseline",
+                    "-T",
+                    f"budget_tokens={budget_tokens}",
+                    "-M",
+                    "responses_api=false",
+                    "--model",
+                    inspect_model,
+                    "--model-base-url",
+                    base_url,
+                    "--max-tokens",
+                    str(max_tokens),
+                    "--max-connections",
+                    "1",
+                    "--display",
+                    "plain",
+                ]
+                r0 = subprocess.run(cmd_a0, cwd=str(ROOT_DIR), env=env)
+                if r0.returncode != 0:
+                    return r0.returncode
+            return 0
 
         print(f"\n=== [LIVE 1/2] RUNNING v05_lite_eval (4 chains = 16 turns) ON {inspect_model} ===")
         cmd_v05 = [
@@ -192,6 +226,7 @@ def run_live_canary(
 def main() -> int:
     parser = argparse.ArgumentParser(description="Run fast offline + optional live GPU Lite preflight checks.")
     parser.add_argument("--live", action="store_true", help="Also run live 4-chain v05_lite_eval + 1-sample STA-10 GPU canary.")
+    parser.add_argument("--arm0-vanilla", action="store_true", help="With --live, run Arm 0a (closed_book + baseline prompt) and Arm 0b (unfiltered_topk + baseline prompt) on v05_lite_eval.")
     parser.add_argument("--model", default="qwen2.5-7b-instruct", help="LM Studio model key for --live (e.g. qwen2.5-7b-instruct or google/gemma-4-26b-a4b-qat).")
     parser.add_argument("--base-url", default="http://127.0.0.1:1235/v1", help="OpenAI-compatible server base URL.")
     parser.add_argument("--context-length", type=int, default=12288, help="Context length passed to lms load.")
@@ -211,6 +246,7 @@ def main() -> int:
         max_tokens=args.max_tokens,
         budget_tokens=args.budget_tokens,
         auto_load_lms=not args.no_lms_load,
+        arm0_vanilla=args.arm0_vanilla,
     )
 
 
