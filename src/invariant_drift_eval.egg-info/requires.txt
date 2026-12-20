@@ -1,0 +1,3 @@
+inspect-ai
+openai
+google-genai>=3.0.0

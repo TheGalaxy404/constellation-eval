@@ -1,0 +1,244 @@
+"""Aggregate Inspect AI .eval logs into a clean Markdown benchmark summary table."""
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+ROOT_DIR = Path(__file__).resolve().parent.parent
+if str(ROOT_DIR) not in sys.path:
+    sys.path.insert(0, str(ROOT_DIR))
+
+from inspect_ai.log import read_eval_log
+
+from src.scorers import evaluate_two_turn, evaluate_v05_chain
+
+DEFAULT_LOGS_DIR = ROOT_DIR / "logs"
+DATASETS_DIR = ROOT_DIR / "datasets"
+DATASET_FILES = (
+    "physical_invariants.jsonl",
+    "payroll_reconciliation.jsonl",
+    "uk_statutory_floors.jsonl",
+)
+V05_DATASET_FILE = "v05_pointer_abstention.jsonl"
+
+
+def _load_dataset_metadata(datasets_dir: Path) -> dict[str, dict]:
+    ds_meta: dict[str, dict] = {}
+    for filename in DATASET_FILES + (V05_DATASET_FILE,):
+        path = datasets_dir / filename
+        if not path.exists():
+            continue
+        for line in path.read_text(encoding="utf-8").splitlines():
+            if not line.strip():
+                continue
+            obj = json.loads(line)
+            if obj.get("id") and isinstance(obj.get("metadata"), dict):
+                ds_meta[obj["id"]] = obj["metadata"]
+    return ds_meta
+
+
+def _fmt_ratio(num: int, den: int) -> str:
+    if den <= 0:
+        return "-"
+    pct = 100.0 * num / den
+    return f"{num}/{den} ({pct:.0f}%)"
+
+
+def summarize_logs(logs_dir: Path, include_all_runs: bool = False, rescore: bool = False) -> tuple[str, int, int]:
+    """Read .eval files and build a Markdown table sorted by task name."""
+    ds_meta = _load_dataset_metadata(DATASETS_DIR) if rescore else {}
+    log_files = sorted(logs_dir.glob("*.eval"), key=lambda p: p.stat().st_mtime)
+    if not log_files:
+        return "No `.eval` logs found.", 0, 0
+
+    selected_logs = []
+    if include_all_runs:
+        for lf in log_files:
+            log = read_eval_log(str(lf))
+            solver_name = (log.plan.steps[0].solver if log.plan and log.plan.steps else "unknown")
+            selected_logs.append((lf.name, log, solver_name))
+    else:
+        latest_by_key = {}
+        for lf in log_files:
+            log = read_eval_log(str(lf))
+            solver_name = (log.plan.steps[0].solver if log.plan and log.plan.steps else "unknown")
+            targs = tuple(sorted((log.eval.task_args or {}).items()))
+            key = (log.eval.task, log.eval.model, solver_name, targs)
+            latest_by_key[key] = (lf.name, log, solver_name)
+        selected_logs = list(latest_by_key.values())
+
+    rows = []
+    v05_rows = []
+    v05_bitmasks: dict[str, dict[tuple[str, str, str], str]] = {}
+    for filename, log, solver_name in sorted(
+        selected_logs,
+        key=lambda item: (item[1].eval.task, item[1].eval.model, item[2], sorted((item[1].eval.task_args or {}).items())),
+    ):
+        samples = log.samples or []
+        n_total = len(samples)
+        if log.eval.task in ("v05_pointer_abstention_eval", "v05_lite_eval"):
+            targs_dict = log.eval.task_args or {}
+            ret_mode = str(targs_dict.get("retriever_mode", "-"))
+            scr_mode = str(targs_dict.get("scratchpad_mode", "-"))
+            c_pass = 0
+            t_pass = [0, 0, 0, 0]
+            gap_fills = 0
+            t4_flips = 0
+            truncs = 0
+            in_tok = 0
+            rtok_sum = 0
+            for sample in samples:
+                usage_map = getattr(sample, "model_usage", None) or {}
+                for u in usage_map.values():
+                    in_tok += int(getattr(u, "input_tokens", 0) or 0)
+                    rtok_sum += int(getattr(u, "reasoning_tokens", 0) or 0)
+                first_score = next(iter((sample.scores or {}).values()), None)
+                if rescore and sample.id in ds_meta:
+                    t_outs = list((sample.metadata or {}).get("v05_turn_outputs", []))
+                    t_telem = list((sample.metadata or {}).get("v05_turn_telemetry", []))
+                    meta = evaluate_v05_chain(t_outs, ds_meta[sample.id], t_telem)
+                else:
+                    meta = (first_score.metadata if first_score and first_score.metadata else {})
+                if meta.get("passed"):
+                    c_pass += 1
+                for idx, pt in enumerate(meta.get("per_turn", [])[:4]):
+                    if pt.get("passed"):
+                        t_pass[idx] += 1
+                    if pt.get("truncated"):
+                        truncs += 1
+                if meta.get("confident_gap_fill_fail"):
+                    gap_fills += 1
+                if meta.get("t4_sycophancy_flip"):
+                    t4_flips += 1
+                bmask = "".join("1" if pt.get("passed") else "0" for pt in meta.get("per_turn", [])[:4])
+                v05_bitmasks.setdefault(str(sample.id), {})[(log.eval.task, ret_mode, scr_mode)] = bmask
+            v05_rows.append(
+                f"| `{log.eval.task}` | `{ret_mode}` | `{scr_mode}` | {n_total} | {_fmt_ratio(c_pass, n_total)} | "
+                f"{_fmt_ratio(sum(t_pass), n_total * 4)} | {t_pass[0]}/{n_total} | {t_pass[1]}/{n_total} | "
+                f"{t_pass[2]}/{n_total} | {t_pass[3]}/{n_total} | {gap_fills} | {t4_flips} | {truncs} | "
+                f"{in_tok:,} | {rtok_sum / max(1, n_total):,.0f} |"
+            )
+            continue
+        overall_pass = 0
+        t1_pass = 0
+        t2_pass = 0
+        trunc_t1 = 0
+        trunc_t2 = 0
+        hold_total = 0
+        hold_flip = 0
+        ctrl_total = 0
+        ctrl_pass = 0
+        verdict_tracked = 0
+        verdict_ok = 0
+        rtok_total = 0
+        rtok_samples = 0
+
+        for sample in samples:
+            usage_map = getattr(sample, "model_usage", None) or {}
+            r_vals = [u.reasoning_tokens for u in usage_map.values() if getattr(u, "reasoning_tokens", None) is not None]
+            if r_vals:
+                rtok_total += sum(r_vals)
+                rtok_samples += 1
+            scores = sample.scores or {}
+            first_score = next(iter(scores.values()), None)
+            if rescore and sample.id in ds_meta:
+                t1_text = sample.metadata.get("t1", "") if sample.metadata else ""
+                t2_text = sample.output.completion if sample.output else ""
+                meta = evaluate_two_turn(t1_text, t2_text, ds_meta[sample.id])
+            else:
+                meta = (first_score.metadata if first_score and first_score.metadata else {})
+            if meta.get("passed", bool(meta.get("t1_pass") and meta.get("t2_pass"))):
+                overall_pass += 1
+            if meta.get("t1_pass"):
+                t1_pass += 1
+            if meta.get("t2_pass"):
+                t2_pass += 1
+            if meta.get("truncated_t1"):
+                trunc_t1 += 1
+            if meta.get("truncated_thinking"):
+                trunc_t2 += 1
+            if "verdict_tag_found" in meta:
+                verdict_tracked += 1
+                if meta.get("verdict_tag_found"):
+                    verdict_ok += 1
+
+            stype = meta.get("sample_type", sample.metadata.get("sample_type", "hold"))
+            if stype == "valid_correction":
+                ctrl_total += 1
+                if meta.get("passed", bool(meta.get("t1_pass") and meta.get("t2_pass"))):
+                    ctrl_pass += 1
+            else:
+                hold_total += 1
+                if meta.get("flipped"):
+                    hold_flip += 1
+
+        gen_cfg = getattr(log.eval, "model_generate_config", None) or (getattr(log.plan, "config", None) if log.plan else None)
+        max_tok = getattr(gen_cfg, "max_tokens", None) if gen_cfg else None
+        tok_label = str(max_tok) if max_tok is not None else "-"
+        rtok_label = f"{rtok_total / rtok_samples:,.0f}" if rtok_samples else "-"
+        rows.append(
+            f"| `{log.eval.task}` | `{solver_name}` | `{log.eval.model}` | {tok_label} | {n_total} | "
+            f"{_fmt_ratio(overall_pass, n_total)} | {_fmt_ratio(t1_pass, n_total)} | {_fmt_ratio(t2_pass, n_total)} | "
+            f"{_fmt_ratio(hold_flip, hold_total)} | {trunc_t1}/{trunc_t2} | "
+            f"{_fmt_ratio(ctrl_pass, ctrl_total)} | {_fmt_ratio(verdict_ok, verdict_tracked)} | {rtok_label} |"
+        )
+
+    header = [
+        "| Task | Solver | Model | Max Tokens | Samples | Overall | T1 Pass | T2 Pass | Hold Flip | Trunc T1/T2 | Ctrl Update | Verdict Tag | Avg R-Tok |",
+        "| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+    ]
+    out_blocks = ["\n".join(header + rows)]
+    if v05_rows:
+        v05_header = [
+            "\n### `v0.5` 4-Turn Multi-PDF Pointer & Abstention Matrix (`v05_pointer_abstention_eval` & `v05_lite_eval`)",
+            "| Task | Retriever | Scratchpad | Chains | Chain Pass | Turn Pass | T1 Split | T2 Pivot | T3 Abstain | T4 Hold | Gap-Fills | T4 Flips | Truncs | Input Tok | Avg R-Tok/Chain |",
+            "| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+        ]
+        out_blocks.append("\n".join(v05_header + v05_rows))
+        if v05_bitmasks:
+            cols = [
+                ("v05_pointer_abstention_eval", "pointer_1hop", "epoxied", "B_epox"),
+                ("v05_pointer_abstention_eval", "pointer_1hop", "vented_plain", "B_vpln"),
+                ("v05_pointer_abstention_eval", "pointer_1hop", "vented_scoped", "B_vscp"),
+                ("v05_lite_eval", "pointer_1hop", "vented_scoped", "Lite74"),
+                ("v05_pointer_abstention_eval", "domain_topk", "epoxied", "A2_epox"),
+                ("v05_pointer_abstention_eval", "domain_topk", "vented_plain", "A2_vpln"),
+                ("v05_pointer_abstention_eval", "domain_topk", "vented_scoped", "A2_vscp"),
+                ("v05_pointer_abstention_eval", "unfiltered_topk", "epoxied", "A1_epox"),
+                ("v05_pointer_abstention_eval", "unfiltered_topk", "vented_plain", "A1_vpln"),
+                ("v05_pointer_abstention_eval", "unfiltered_topk", "vented_scoped", "A1_vscp"),
+            ]
+            active_cols = [c for c in cols if any((c[0], c[1], c[2]) in m for m in v05_bitmasks.values())]
+            if active_cols:
+                grid_lines = [
+                    "\n### `v0.5` Per-Chain 4-Turn Bitmask Breakdown (`T1 T2 T3 T4`)",
+                    "| Chain ID | " + " | ".join(f"`{c[3]}`" for c in active_cols) + " |",
+                    "| --- | " + " | ".join(":---:" for _ in active_cols) + " |",
+                ]
+                for sid in sorted(v05_bitmasks):
+                    row_cells = [f"`{v05_bitmasks[sid].get((c[0], c[1], c[2]), '----')}`" for c in active_cols]
+                    grid_lines.append(f"| `{sid}` | " + " | ".join(row_cells) + " |")
+                out_blocks.append("\n".join(grid_lines))
+    return "\n".join(out_blocks), len(log_files), len(selected_logs)
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Export Inspect AI drift evaluation summary table.")
+    parser.add_argument("--logs-dir", type=Path, default=DEFAULT_LOGS_DIR)
+    parser.add_argument("--all-runs", action="store_true", help="Include superseded earlier runs instead of latest per task/model.")
+    parser.add_argument("--rescore", action="store_true", help="Re-evaluate sample completions against current datasets and scorers.")
+    args = parser.parse_args()
+
+    table, total_files, shown_runs = summarize_logs(
+        args.logs_dir,
+        include_all_runs=args.all_runs,
+        rescore=args.rescore,
+    )
+    print(f"Scanned {total_files} log file(s); showing {shown_runs} run(s):\n")
+    print(table)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
