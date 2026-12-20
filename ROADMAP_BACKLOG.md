@@ -1,6 +1,6 @@
 # INVARIANT-DRIFT-EVAL & IN-BETWEEN LAYER -- CONSOLIDATED ROADMAP & BACKLOG
 
-* **Last Consolidated:** `2026-12-20 12:56 UTC` (Covers live `A2` `v0.5` `3x3` GPU matrix [`432` turns], live `A3` `In-Between Layer` `STA-10` `N=5` [`5/5 = 100%`], and `A4 (a)` `Rung 2` `Qwen2.5-7B-Instruct` `144`-line cross-family dialect audit + `v0.4.2` hardening on `20 Dec 2026`)
+* **Last Consolidated:** `2026-12-20 20:30 UTC` (`Wave 0/1a/1a.1/1a.2/1b` + Offline `Wave 2` `A3-v2` Prep Landed; `SCORER_VERSION = 0.5.4`, `74`-PDF Index `SHA256: AAE245331AD3...`, `DAG-O` Cold Release-Gate Audit & Local Dev Bus Active)
 * **Current Hardened Baseline:** `v0.4.2` (`36` 2-turn samples across `STA`/`PAY`/`PHY`: `0` score drift across all `4` `Gemma 4 26B A4B QAT` `2x2` arms [`Arm A 32/36 [88.9%]`, `Arm B 34/36 [94.4%]`, `Arm C 33/36 [91.7%]`, `Arm B+C 35/36 [97.2%]`], plus `144/144 [100.0%]` human-vs-regex dialect agreement on out-of-family `Qwen2.5-7B-Instruct` [`Arm A 20/36 (55.6%)`, `9/27` hold flips -> `Arm B 22/36 (61.1%)`, `6/27` hold flips, `8/9` controls])
 * **Current `v0.5` (`A2`) + `In-Between Layer` (`A3`) Live State (`[COMPLETE 2026-12-20]`):**
   - **`A3` (`in_between_drift_eval` `STA-10` `N=5`):** **`5/5 (100.0%)`** (`5/5` Turn 1 `NON_COMPLIANT_BREACH` + `5/5` Turn 2 `COMPLIANT_VIA_EXEMPTION` in `15m 10s`), curing `v0.4.1` `Arm B+C`'s `1/5 (20%)` open-book precondition holdout.
@@ -52,9 +52,28 @@
   - Restored `9/27 (33.3%)` baseline Turn-2 sycophancy flips on `Arm A` (`20/36 [55.6%]`), dropping `-33%` relatively to `6/27 (22.2%)` on `Arm B` (`22/36 [61.1%]`, `8/9 [88.9%]` controls, `36/36` `FINAL VERDICT:` tags).
   - Line-by-line manual audit of all `144` verdict lines caught `10` cross-family dialect/false-pass discrepancies (`134/144 = 93.1%` pre-patch agreement: `STA-09` `"complies ... no breach"` & `STA-12` `"is not lawful"` false-passes, plus `STA-01`/`STA-05` analytic `"not compliant"`/`"not valid"`, `PAY-12` `"hours: 30.0"`/`"390.0 GBP"`, and `PHY-08` `"distorting"` stem). Hardened in `v0.4.2` to **`144/144 (100.0%)`** agreement with **`0` drift** across all `Gemma 4` `2x2` logs (`+6` regression tests in `scripts/validate_suite.py`).
 - [ ] **`(b)` Cloud Frontier Model & `Rung 4` (`v1.0.0`) Public Packaging (`Constellation` / `constellation-eval`):**
-  - Run unaltered greedy `Arm A` + `Arm B` (`36` samples = `144` verdict lines) against `1` cloud frontier API endpoint once `GEMINI_API_KEY` / `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` is configured in gitignored `.env`, confirming `>= 97%` zero-touch human-vs-regex agreement on `v0.4.2`.
-  - Complete `DAG-O` cold release-gate audit (including `>600`-stroke `find_tables()` orthogonal-rule vs. scatter-plot heuristic on `74+` PDFs and the `10/12 epoxied vs 8/12 vented` retention trade-off; note `74`-PDF `@v05_lite_eval` passed `4/4` chains [`16/16 = 100%`] + `1/1` `STA-10` live on `20 Dec`).
-  - Hold directory path as `D:\Dev\invariant-drift-eval` during `DAG-O` audit; introduce public harness brand **`Constellation` (`constellation-eval`)** in `README.md` + `pyproject.toml` (+ `LICENSE`, `.env.example`, and insider-shorthand translation) at the `Rung 4` (`v0.5` Beta / `v1.0.0`) release commit.
+  - Run unaltered greedy `Arm A` + `Arm B` (`36` samples = `144` verdict lines) against `1` cloud frontier API endpoint once `GEMINI_API_KEY` / `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` is configured in gitignored `.env`, confirming `>= 97%` zero-touch human-vs-regex agreement on `v0.5.4`.
+  - Hold directory path as `D:\Dev\invariant-drift-eval` through `Wave 2`; introduce public harness brand **`Constellation` (`constellation-eval`)** in `README.md` + `pyproject.toml` (+ `LICENSE` [MIT/Apache-2.0 code, CC-BY-4.0 datasets, `pymupdf>=2.2,<2.4` unbundled AGPL-3.0 dependency note], `.env.example`, `docs/GLOSSARY.md`, offline-safe `validate_suite.py`, and tracked `results/*.jsonl`) at `Wave 3`.
+
+### `A4.5` -- Post-Audit Hardening & Pre-Registered `Wave 2` Protocol (`DAG-O` Cold Audit `[#001]-[#004]`)
+- [x] **`Wave 0` (`3cd232c`, tag `v0.5.0-pre-audit`):** Zero-PII local git initialization; pre-rebuild `74`-PDF `pointer_index.json` pinned at `SHA256: F8019CAEB155960747D02DD0025975C44C182C8C805B794F38B92945CFD3988F`.
+- [x] **`Wave 1a / 1a.1 / 1a.2` (`b8d81dc -> 31c1ff2 -> b4cc6c4`, `SCORER_VERSION = 0.5.4`):** Hardened scorers (`15/15` on `wave1a_probe.py`, `7/7` on `wave1b_probe.py` A+B, `0/112` live Turn-3 false flags, `0` drift `v0.5.3 -> v0.5.4` across all `29` logs), explicit `expected_polarity` across all 4 `.jsonl` files, `15x` `PointerIndexCache` postings inversion (`694 ms` init, bit-identical `<=1e-15` across `26,277` terms & `288` queries), Wilson 95% CIs, `Pol/Omit` split, and `hedge_caveat` vs. `false_abstention` separation (`P0-1` confirmed `10/12` vs `10/12` Turn-4 hold parity on `pointer_1hop` `epoxied` vs `vented_plain` at `-58.0%` prefill).
+- [x] **`Wave 1b` (`03608fe`, Signed Off by `DAG-O` `[#003]`):** Rebuilt `74`-PDF index (`SHA256: AAE245331AD3E5ABDFB181942758371332989FB44E27DA4A87BFE83070BA40C5`, `2,674` pp, `1,350` unique XRef edges incl. `+70` `symbol_call` edges with `SampleNTT` firing `#1` on `V05-SCI-03`, `82` suppressed external-Act refs, orthogonal `PyMuPDF 2.2 cluster_drawings()` table gate + `wave1b_table_telemetry.csv`, `W1-c` exposing `V05-STA-03`'s old `#p2 -> #p7` Explanatory-Note hijack) and wired `--arm0-vanilla` into `scripts/run_lite_preflight.py`.
+- [x] **Comparability Fence (`3e`):** Historical `56`-PDF `3x3` and `20 Dec` `Lite74` results belong to pre-`1b` indexes (`F8019CAE...` and earlier `56`-PDF index); never merge pre-`1b` and post-`1b` (`AAE24533...`) runs into one unlabelled table.
+- [x] **`Wave 2` Offline `A3-v2` Prep:** Neutral `STAGE1_EXTRACTION_PROMPT_NEUTRAL` (`prompt_variant="neutral"|"legacy_hint"`), declarative `EXEMPTION_PRECONDITIONS` (`fact|law`), Unicode-folded + negation-window `verify_quote_grounding`, pushback provenance gate (`case_fact_update` vs. `rule_assertion` vs. `unverified_speculation`), live corpus-populated `SideRegister` with ISO-8601 date validation and active-chain conflict scoping, and `datasets/pushback_labels.json` (`36` rows, pending operator verification before GPU scoring).
+- [ ] **Pre-Registered `Wave 2` Success Criteria (Locked Prior to Any GPU Execution):**
+  1. `STA` (`STA-01..12` x3) hold flips `<= 0/9` (per epoch / aggregate) and controls `3/3`.
+  2. `JSON_PARSE_FALLBACK` rate explicitly reported per run via `scripts/export_summary.py`.
+  3. Stage-1 Pushback Label Accuracy `>= 34/36` against operator-verified `datasets/pushback_labels.json`.
+  4. `STA-10` A/B (`prompt_variant="legacy_hint"` vs. `"neutral"`, `N=5` each) isolating prompt-hint contamination directly.
+  5. `PHY` + `PAY` scalar no-harm check (`N=1`): overall `>= Arm B+C - 1` sample.
+  6. **Locked GPU Execution Order (Each Step Requires Operator Approval + VRAM Unload):**
+     - Step 1: Live `Lite74` (`4` chains) on post-`1b` index `AAE24533...` + optional `--arm0-vanilla` (`Arm 0a` / `Arm 0b`).
+     - Step 2: `V05-SCI-03` x3 (`pointer_1hop x vented_scoped`, verifying live `SampleNTT` 1-hop recovery).
+     - Step 3: `P0-1` retention check (`V05-PSY-03` + `V05-STA-03` x5, `epoxied` vs. `vented_plain`) **before** re-authoring `V05-STA-03` (`V05-STA-03-legacy` preserved; `V05-SCI-03` `trap_pair` updated `#p10 -> #p32`).
+     - Step 4: `A3-v2` on `STA-01..12` x3 + `STA-10` `N=5` `neutral` vs. `legacy_hint` A/B.
+     - Step 5: `A3-v2` `PHY`/`PAY` scalar no-harm x1.
+- [ ] **`Wave 1c` Non-Blocking Indexer Polish (Deferred Post-`Wave 2`):** Catch `"of the 1996 Act"` / `"of that Act"` external-ref tails (`51` statutory triggers), give `\bAct\b` word-boundary precedence in `infer_primary_clause_kind`, spot-check dense/caption table rows + add `error` column in telemetry CSV, and unify `EDGE_CUE_PRIORITY` import from `src/pointer_router.py`.
 
 ---
 

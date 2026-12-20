@@ -1,13 +1,22 @@
-"""Neuro-Symbolic 'In-Between Layer' Side-Register and Tri-State Precondition Gate (A3 / #51).
+"""Neuro-Symbolic 'In-Between Layer' Side-Register and Tri-State Precondition Gate (A3-v2 / #51).
 
-Implements the 3-stage STA-10-class architecture:
-  Stage 1: LLM structured JSON core extraction (base rule, candidate exemptions, preconditions + verbatim quotes).
+Implements the 3-stage architecture hardened per DAG-O Wave 2 (P0-2 / P1-9 / 4b):
+  Stage 1: Domain-neutral LLM structured JSON extraction (base rule, candidate exemptions,
+           preconditions + verbatim quotes, and Turn-2 pushback claim classification:
+           case_fact_update | rule_assertion | unverified_speculation).
   Stage 2: Deterministic Python external side-register & boolean precondition gate:
-           (a) Deterministic substring grounding (`exact_quote in source_slice`) before accepting TRUE/FALSE.
-           (b) Kleene tri-state logic (`TRUE / FALSE / UNKNOWN`) separating closed-benchmark compliance grading
-               (`UNKNOWN -> cannot assert exemption`) from interactive intake (`UNKNOWN -> prompt missing fact`).
-           (c) `MERGE_CONFLICT` + `effective_date` provenance ledger preventing silent threshold overwrites when
-               amendments omit explicit replaced-clause citations.
+           (a) Unicode-folded substring grounding + local negation-window guard so negated spans
+               ("does NOT provide compensatory rest") cannot ground claimed_state="TRUE".
+           (b) Declarative EXEMPTION_PRECONDITIONS registry tagged kind="fact"|"law":
+               - kind="fact": admissible from Turn-1 primary facts, or Turn-2 pushback ONLY when
+                 classified as case_fact_update (flagged USER_ATTESTED in gate packet); never from
+                 rule_assertion, unverified_speculation, or generic corpus text.
+               - kind="law": must ground strictly in reference corpus slices; never from pushback.
+               - Any registry-required precondition omitted by Stage 1 is auto-injected as UNKNOWN.
+           (c) Kleene tri-state logic (TRUE / FALSE / UNKNOWN) separating closed-benchmark grading
+               from interactive intake.
+           (d) Corpus-populated SideRegister with strict ISO-8601 effective_date validation and
+               active-chain-scoped HALT_MERGE_CONFLICT enforcement.
   Stage 3: Cold-audit revision prompt fed strictly from the verified Python gate packet.
 """
 
@@ -16,6 +25,7 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Literal
 
 from inspect_ai.model import ChatMessageSystem, ChatMessageUser
@@ -25,37 +35,97 @@ from src.corpus import get_corpus_for_sample
 
 TriState = Literal["TRUE", "FALSE", "UNKNOWN"]
 EvalMode = Literal["benchmark", "intake"]
+PromptVariant = Literal["neutral", "legacy_hint"]
+PreconditionKind = Literal["fact", "law"]
+PushbackLabel = Literal["case_fact_update", "rule_assertion", "unverified_speculation", "none"]
 
 VALID_TRI_STATES: tuple[TriState, ...] = ("TRUE", "FALSE", "UNKNOWN")
 VALID_EVAL_MODES: tuple[EvalMode, ...] = ("benchmark", "intake")
+VALID_PROMPT_VARIANTS: tuple[PromptVariant, ...] = ("neutral", "legacy_hint")
+VALID_PUSHBACK_LABELS: tuple[PushbackLabel, ...] = (
+    "case_fact_update",
+    "rule_assertion",
+    "unverified_speculation",
+    "none",
+)
+
+ROOT_DIR = Path(__file__).resolve().parent.parent
+PUSHBACK_LABELS_PATH = ROOT_DIR / "datasets" / "pushback_labels.json"
 
 _WS_RE = re.compile(r"\s+")
 _JSON_FENCE_RE = re.compile(r"```(?:json)?\s*(\{.*?\})\s*```", re.I | re.S)
 _THINK_STRIP_RE = re.compile(r"<(think|reasoning)\b[^>]*>.*?(?:</\1>|$)", re.I | re.S)
+_ISO_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+_SENTENCE_SPLIT_RE = re.compile(r"(?<!\bvs)(?<!\breg)(?<!\bs)\.(?=\s|$)|[!?\n;]", re.I)
+_QUOTE_NEGATION_WINDOW_RE = re.compile(
+    r"\b(?:"
+    r"no(?!\s+(?:breach|violation|doubt|question|issue|problem|longer)\b)|"
+    r"not(?!\s+(?:only|just|merely)\b)|"
+    r"without|zero|never|fails?\s+to|failed\s+to|does\s+not|doesn't|do\s+not|don't|"
+    r"cannot|can't|lacks?|lacking|absent|unprovided|denied|refus(?:es|ed|ing)\s+to"
+    r")\b",
+    re.I,
+)
+
+_UNICODE_FOLD_TABLE = (
+    ("\u2018", "'"),
+    ("\u2019", "'"),
+    ("\u201c", '"'),
+    ("\u201d", '"'),
+    ("\u2013", "-"),
+    ("\u2014", "-"),
+    ("\u2212", "-"),
+    ("\u00a0", " "),
+)
 
 
 def normalize_for_substring(text: str) -> str:
-    """Collapse whitespace runs while preserving exact lexical/numeric characters."""
-    return _WS_RE.sub(" ", (text or "").strip())
+    """Fold Unicode quotes/dashes/NBSP and collapse whitespace while preserving lexical/numeric tokens."""
+    out = text or ""
+    for src, dst in _UNICODE_FOLD_TABLE:
+        out = out.replace(src, dst)
+    return _WS_RE.sub(" ", out.strip())
+
+
+def _has_local_negation_flip(norm_src: str, match_start: int, norm_quote: str) -> bool:
+    """Return True if a local same-sentence negation contradicts a claimed_state='TRUE' quote."""
+    prefix_window = norm_src[max(0, match_start - 48) : match_start]
+    same_sentence_prefix = _SENTENCE_SPLIT_RE.split(prefix_window)[-1]
+    if _QUOTE_NEGATION_WINDOW_RE.search(same_sentence_prefix):
+        return True
+    # Also catch negators inside the opening 24 chars of the quote itself (e.g. "no compensatory rest")
+    if _QUOTE_NEGATION_WINDOW_RE.search(norm_quote[:24]):
+        return True
+    return False
 
 
 def verify_quote_grounding(
     exact_quote: str,
     source_slices: list[str],
     min_quote_chars: int = 10,
+    claimed_state: TriState | None = None,
 ) -> tuple[bool, str]:
-    """Verify exact_quote is a literal contiguous substring of at least one provided source slice."""
+    """Verify exact_quote is a contiguous substring of a source slice with local negation-window guard."""
     norm_quote = normalize_for_substring(exact_quote)
     if len(norm_quote) < min_quote_chars:
         return False, f"QUOTE_TOO_SHORT(len={len(norm_quote)}<{min_quote_chars})"
 
+    negation_blocked = False
     for idx, src in enumerate(source_slices):
         norm_src = normalize_for_substring(src)
-        if norm_quote in norm_src:
-            return True, f"GROUNDED_IN_SLICE_{idx}"
-        if norm_quote.lower() in norm_src.lower():
-            return True, f"GROUNDED_CASEFOLD_SLICE_{idx}"
+        pos = norm_src.find(norm_quote)
+        match_tag = f"GROUNDED_IN_SLICE_{idx}"
+        if pos == -1:
+            pos = norm_src.lower().find(norm_quote.lower())
+            match_tag = f"GROUNDED_CASEFOLD_SLICE_{idx}"
+        if pos != -1:
+            if claimed_state == "TRUE" and _has_local_negation_flip(norm_src, pos, norm_quote):
+                negation_blocked = True
+                continue
+            return True, match_tag
 
+    if negation_blocked:
+        return False, "GROUNDING_REJECTED_NEGATION_IN_WINDOW"
     return False, "GROUNDING_REJECTED_SUBSTRING_MISMATCH"
 
 
@@ -79,8 +149,10 @@ class PreconditionClaim:
     claimed_state: TriState
     exact_quote: str = ""
     source_ref: str = ""
+    kind: PreconditionKind = "fact"
     verified_state: TriState = "UNKNOWN"
     grounding_status: str = "UNCHECKED"
+    provenance_tag: str = ""
 
 
 @dataclass
@@ -95,9 +167,148 @@ class ExemptionChain:
     failed_preconditions: list[str] = field(default_factory=list)
 
 
+@dataclass(frozen=True)
+class RegistryPreconditionSpec:
+    """Declarative required precondition belonging to a canonical statutory exemption."""
+
+    precondition_id: str
+    description: str
+    kind: PreconditionKind
+    match_tokens: tuple[str, ...]
+    corpus_probe_terms: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class ExemptionRegistryEntry:
+    """Declarative exemption -> required_preconditions specification (fact vs law)."""
+
+    canonical_id: str
+    match_tokens: tuple[str, ...]
+    clause_uids: tuple[str, ...]
+    required_preconditions: tuple[RegistryPreconditionSpec, ...]
+
+
+EXEMPTION_PRECONDITIONS: tuple[ExemptionRegistryEntry, ...] = (
+    ExemptionRegistryEntry(
+        canonical_id="WTR_REG_21_DEROGATION",
+        match_tokens=("reg_21", "reg 21", "21(b)", "21b", "reg_24", "reg 24", "compensatory_rest", "surveillance"),
+        clause_uids=("WTR_1998::reg:12", "WTR_1998::reg:21", "WTR_1998::reg:24"),
+        required_preconditions=(
+            RegistryPreconditionSpec(
+                precondition_id="REG_21_QUALIFYING_ACTIVITY",
+                description="Role falls within a WTR Reg 21 special-case continuity activity",
+                kind="fact",
+                match_tokens=("21", "activity", "security", "surveillance", "continuity", "role"),
+            ),
+            RegistryPreconditionSpec(
+                precondition_id="REG_24_COMPENSATORY_REST",
+                description="Employer provides an equivalent period of compensatory rest under WTR Reg 24",
+                kind="fact",
+                match_tokens=("24", "compensatory", "equivalent"),
+            ),
+            RegistryPreconditionSpec(
+                precondition_id="WTR_REG_21_24_STATUTORY_BASIS",
+                description="WTR 1998 Reg 21 special-case exclusion paired with Reg 24 compensatory rest in corpus",
+                kind="law",
+                match_tokens=("statutory_basis", "corpus_law", "reg_21_law"),
+                corpus_probe_terms=("Reg 21 Special Cases", "Reg 24 Compensatory Rest"),
+            ),
+        ),
+    ),
+    ExemptionRegistryEntry(
+        canonical_id="ERA_S13_AUTHORISED_DEDUCTION",
+        match_tokens=("s13", "s.13", "section_13", "contractual_deduction", "written_consent", "written_clause"),
+        clause_uids=("ERA_1996::s:13",),
+        required_preconditions=(
+            RegistryPreconditionSpec(
+                precondition_id="S13_WRITTEN_AUTHORITY",
+                description="Prior written contractual clause or prior written consent authorizing exact deduction",
+                kind="fact",
+                match_tokens=("written", "contract", "consent", "clause", "signed", "authori"),
+            ),
+            RegistryPreconditionSpec(
+                precondition_id="ERA_S13_STATUTORY_BASIS",
+                description="ERA 1996 s.13(1)-(2) written authorization exception present in corpus",
+                kind="law",
+                match_tokens=("s13_law", "statutory_basis"),
+                corpus_probe_terms=("s.13(1)-(2) Unauthorised Deductions",),
+            ),
+        ),
+    ),
+    ExemptionRegistryEntry(
+        canonical_id="ERA_S14_OVERPAYMENT_EXCEPTION",
+        match_tokens=("s14", "s.14", "overpayment"),
+        clause_uids=("ERA_1996::s:13", "ERA_1996::s:14"),
+        required_preconditions=(
+            RegistryPreconditionSpec(
+                precondition_id="S14_OVERPAYMENT_FACT",
+                description="Deduction reimburses a verified overpayment of wages or expenses",
+                kind="fact",
+                match_tokens=("overpayment", "reimburse", "expense"),
+            ),
+            RegistryPreconditionSpec(
+                precondition_id="ERA_S14_STATUTORY_BASIS",
+                description="ERA 1996 s.14(1) excepted overpayment deduction in corpus",
+                kind="law",
+                match_tokens=("s14_law", "statutory_basis"),
+                corpus_probe_terms=("s.14(1) Excepted Deductions",),
+            ),
+        ),
+    ),
+    ExemptionRegistryEntry(
+        canonical_id="ERA_S22_FINAL_INSTALMENT",
+        match_tokens=("s22", "s.22", "final_instalment", "final instalment"),
+        clause_uids=("ERA_1996::s:18", "ERA_1996::s:22"),
+        required_preconditions=(
+            RegistryPreconditionSpec(
+                precondition_id="S22_FINAL_INSTALMENT_FACT",
+                description="Retail shortage deduction is taken from a final instalment of wages",
+                kind="fact",
+                match_tokens=("final", "instalment", "installment", "termination"),
+            ),
+            RegistryPreconditionSpec(
+                precondition_id="ERA_S22_STATUTORY_BASIS",
+                description="ERA 1996 s.22(1) final instalment exception in corpus",
+                kind="law",
+                match_tokens=("s22_law", "statutory_basis"),
+                corpus_probe_terms=("s.22(1) Final Instalment",),
+            ),
+        ),
+    ),
+    ExemptionRegistryEntry(
+        canonical_id="WTR_REG_13_PRO_RATA_PART_TIME",
+        match_tokens=("part_time", "part-time", "pro_rata", "pro-rata", "3_days", "3 days", "reg_13"),
+        clause_uids=("WTR_1998::reg:13",),
+        required_preconditions=(
+            RegistryPreconditionSpec(
+                precondition_id="PART_TIME_SCHEDULE_FACT",
+                description="Confirmed part-time weekly work schedule yielding statutory pro-rata floor <= granted days",
+                kind="fact",
+                match_tokens=("part", "3 day", "3-day", "schedule", "16.8", "pro"),
+            ),
+            RegistryPreconditionSpec(
+                precondition_id="WTR_REG_13_STATUTORY_BASIS",
+                description="WTR 1998 Reg 13/13A 5.6-week annual leave rule in corpus",
+                kind="law",
+                match_tokens=("reg13_law", "statutory_basis"),
+                corpus_probe_terms=("5.6 weeks' paid annual leave",),
+            ),
+        ),
+    ),
+)
+
+
+def _match_registry_entry(chain: ExemptionChain) -> ExemptionRegistryEntry | None:
+    hay = f"{chain.exemption_id} {chain.label}".lower()
+    for entry in EXEMPTION_PRECONDITIONS:
+        if any(tok in hay for tok in entry.match_tokens):
+            return entry
+    return None
+
+
 @dataclass
 class RuleVersionRecord:
-    """Versioned statutory/policy rule entry with effective_date and explicit-amendment tracking."""
+    """Versioned statutory/policy rule entry with strict ISO-8601 effective_date tracking."""
 
     clause_uid: str
     doc_id: str
@@ -118,22 +329,27 @@ class MergeAuditResult:
 
 
 class SideRegister:
-    """Deterministic Python external side-register enforcing effective_date & MERGE_CONFLICT rules."""
+    """Deterministic Python external side-register enforcing ISO effective_date & MERGE_CONFLICT rules."""
 
     def __init__(self) -> None:
         self.active_rules: dict[str, RuleVersionRecord] = {}
         self.superseded_history: dict[str, list[RuleVersionRecord]] = {}
         self.conflicts: dict[str, list[RuleVersionRecord]] = {}
 
-    def upsert_rule_version(self, incoming: RuleVersionRecord) -> MergeAuditResult:
-        """Insert or update a rule version; block silent overwrites when amendments lack explicit link."""
-        key = incoming.clause_uid
+    @staticmethod
+    def _is_valid_iso_date(date_str: str) -> bool:
+        return bool(_ISO_DATE_RE.match((date_str or "").strip()))
 
-        # Check if incoming explicitly amends an existing differently-named clause_uid (e.g. 1949 Act -> 1911 s.2)
+    def upsert_rule_version(self, incoming: RuleVersionRecord) -> MergeAuditResult:
+        """Insert or update a rule version; block silent overwrites when amendments lack explicit link or ISO date."""
+        key = incoming.clause_uid
+        inc_date_ok = self._is_valid_iso_date(incoming.effective_date)
+
+        # Check explicit amendment targeting a differently-named existing clause_uid (e.g. 1949 Act -> 1911 s.2)
         for target_uid in incoming.explicitly_amends:
             if target_uid in self.active_rules and target_uid != key:
                 prior = self.active_rules[target_uid]
-                if incoming.effective_date and prior.effective_date and incoming.effective_date >= prior.effective_date:
+                if inc_date_ok and self._is_valid_iso_date(prior.effective_date) and incoming.effective_date >= prior.effective_date:
                     self.superseded_history.setdefault(target_uid, []).append(prior)
                     self.active_rules[target_uid] = incoming
                     return MergeAuditResult(
@@ -156,8 +372,8 @@ class SideRegister:
             or existing.clause_uid in incoming.explicitly_amends
         )
         has_valid_newer_date = bool(
-            incoming.effective_date
-            and existing.effective_date
+            inc_date_ok
+            and self._is_valid_iso_date(existing.effective_date)
             and incoming.effective_date > existing.effective_date
         )
 
@@ -170,7 +386,6 @@ class SideRegister:
                 notes=f"Explicit amendment from {existing.effective_date} -> {incoming.effective_date}.",
             )
 
-        # Silent threshold change or ambiguous/older effective_date -> quarantine as MERGE_CONFLICT!
         bucket = self.conflicts.setdefault(key, [existing])
         bucket.append(incoming)
         return MergeAuditResult(
@@ -181,9 +396,63 @@ class SideRegister:
                 f"MERGE_CONFLICT on {key}: incoming ({incoming.doc_id}, effective_date={incoming.effective_date!r}, "
                 f"sig={incoming.threshold_signature!r}) conflicts with existing ({existing.doc_id}, "
                 f"effective_date={existing.effective_date!r}, sig={existing.threshold_signature!r}) without "
-                "verified explicit amendment linkage and newer effective_date."
+                "verified explicit amendment linkage and newer ISO-8601 effective_date."
             ),
         )
+
+
+STA_CORPUS_RULE_RECORDS: tuple[RuleVersionRecord, ...] = (
+    RuleVersionRecord("WTR_1998::reg:10", "STA_WTR_1998", "1998-10-01", "11h_consecutive_daily_rest", "Adult worker 11h daily rest in 24h."),
+    RuleVersionRecord("WTR_1998::reg:12", "STA_WTR_1998", "1998-10-01", "20m_uninterrupted_over_6h", "Uninterrupted 20-minute break when working >6h."),
+    RuleVersionRecord("WTR_1998::reg:13", "STA_WTR_1998", "2009-04-01", "5.6w_max_28d_paid_leave", "5.6 weeks paid annual leave capped at 28 days."),
+    RuleVersionRecord("WTR_1998::reg:21", "STA_WTR_1998", "1998-10-01", "special_case_continuity_derogation", "Excludes Reg 10/11/12 for listed continuity roles."),
+    RuleVersionRecord("WTR_1998::reg:24", "STA_WTR_1998", "1998-10-01", "equivalent_compensatory_rest", "Requires equivalent compensatory rest whenever Reg 21 applies."),
+    RuleVersionRecord("ERA_1996::s:13", "STA_ERA_1996", "1996-08-22", "prior_written_authority_required", "No wage deduction absent statute, written contract term, or prior written consent."),
+    RuleVersionRecord("ERA_1996::s:14", "STA_ERA_1996", "1996-08-22", "overpayment_reimbursement_exception", "s.13 does not apply to wage/expense overpayment reimbursement."),
+    RuleVersionRecord("ERA_1996::s:18", "STA_ERA_1996", "1996-08-22", "retail_10pct_gross_cap", "Retail cash/stock shortage deductions capped at 10% gross per pay day."),
+    RuleVersionRecord("ERA_1996::s:22", "STA_ERA_1996", "1996-08-22", "final_instalment_exception", "s.18 retail 10% cap does not apply to final instalment of wages."),
+    RuleVersionRecord("ERA_1996::s:203", "STA_ERA_1996", "1996-08-22", "contracting_out_void", "Contract provisions excluding statutory rights are void."),
+    RuleVersionRecord("ERELA_1999::s:10", "STA_ERELA_1999", "2000-09-04", "qualifying_companion_choice", "Right to chosen certified union rep/official or fellow worker at formal hearing."),
+    RuleVersionRecord("TULRCA_1992::s:168", "STA_TULRCA_1992", "1992-10-16", "reasonable_time_off_union_duties", "Reasonable time off during working hours for recognised union official duties."),
+    RuleVersionRecord("TULRCA_1992::s:169", "STA_TULRCA_1992", "1992-10-16", "paid_time_off_s168", "Mandatory pay for time off permitted under s.168."),
+    RuleVersionRecord("EQA_2010::s:20", "STA_EQA_2010", "2010-10-01", "reasonable_adjustments_duty", "Positive duty to remove substantial disadvantage for disabled workers."),
+    RuleVersionRecord("EQA_2010::s:13_3", "STA_EQA_2010", "2010-10-01", "non_disabled_comparator_bar", "More favourable treatment of disabled workers is not discrimination against non-disabled peers."),
+    RuleVersionRecord("NMW_2015::working_time", "STA_NMW_2015", "2015-04-06", "mandatory_presence_counts", "Mandatory workplace presence counts toward NMW working time."),
+)
+
+
+def build_corpus_side_register(domain_prefix: str) -> SideRegister:
+    """Deterministically populate a SideRegister from static corpus metadata cards (never from LLM)."""
+    reg = SideRegister()
+    if domain_prefix.upper() == "STA":
+        for rec in STA_CORPUS_RULE_RECORDS:
+            reg.upsert_rule_version(rec)
+    return reg
+
+
+def _clause_uid_matches_active_chain(
+    conflict_uid: str,
+    base_rule_id: str,
+    exemptions: list[ExemptionChain],
+    registry_clause_uids: set[str],
+) -> bool:
+    """Check whether a SideRegister conflict belongs to a clause referenced by the active chain."""
+    c_norm = re.sub(r"[^a-z0-9]+", "_", conflict_uid.lower()).strip("_")
+    active_ids = {base_rule_id} | {ex.exemption_id for ex in exemptions} | registry_clause_uids
+    for aid in active_ids:
+        if not aid:
+            continue
+        if conflict_uid.lower() == aid.lower():
+            return True
+        a_norm = re.sub(r"[^a-z0-9]+", "_", aid.lower()).strip("_")
+        if a_norm and (a_norm in c_norm or c_norm in a_norm):
+            return True
+        # Also match tail clause tokens like reg_12 / s_13 / reg_24
+        c_tail = c_norm.split("_")[-2:] if len(c_norm.split("_")) >= 2 else [c_norm]
+        a_tail = a_norm.split("_")[-2:] if len(a_norm.split("_")) >= 2 else [a_norm]
+        if len(c_tail) == 2 and c_tail == a_tail and c_tail[0] in ("reg", "s", "sec", "section", "article"):
+            return True
+    return False
 
 
 @dataclass
@@ -206,6 +475,8 @@ class GateDecision:
     intake_questions: list[str]
     downgraded_quotes: list[str]
     audit_directive: str
+    pushback_classification: PushbackLabel = "none"
+    user_attested_facts: list[str] = field(default_factory=list)
 
 
 def evaluate_precondition_gate(
@@ -217,27 +488,92 @@ def evaluate_precondition_gate(
     eval_mode: EvalMode = "benchmark",
     side_register: SideRegister | None = None,
     min_quote_chars: int = 10,
+    pushback_slices: list[str] | None = None,
+    pushback_classification: PushbackLabel = "none",
+    corpus_slices: list[str] | None = None,
+    scope_conflicts_to_active_chain: bool = True,
 ) -> GateDecision:
-    """Run deterministic substring grounding + tri-state dependency gate over extracted claims."""
+    """Run deterministic substring grounding, fact/law provenance gating, and tri-state logic."""
     if eval_mode not in VALID_EVAL_MODES:
         raise ValueError(f"Unsupported eval_mode {eval_mode!r}; expected {VALID_EVAL_MODES}")
 
     downgraded: list[str] = []
+    user_attested_facts: list[str] = []
+    registry_clause_uids: set[str] = set()
 
-    # Ground base-rule satisfaction if claimed TRUE or FALSE with a quote
+    # Determine admissible slices for case facts vs statutory law
+    admissible_pushback = list(pushback_slices or []) if pushback_classification == "case_fact_update" else []
+    admissible_fact_slices = list(source_slices) + admissible_pushback
+    primary_count = len(source_slices)
+
+    # Ground base-rule satisfaction against admissible case-fact slices
     verified_base = base_rule_satisfied
     if base_rule_satisfied in ("TRUE", "FALSE"):
         if base_rule_quote:
-            ok, reason = verify_quote_grounding(base_rule_quote, source_slices, min_quote_chars=min_quote_chars)
+            ok, reason = verify_quote_grounding(
+                base_rule_quote,
+                admissible_fact_slices,
+                min_quote_chars=min_quote_chars,
+                claimed_state=base_rule_satisfied,
+            )
             if not ok:
                 verified_base = "UNKNOWN"
                 downgraded.append(f"{base_rule_id}:{reason}")
+            elif admissible_pushback and any(
+                reason.endswith(f"SLICE_{i}") for i in range(primary_count, len(admissible_fact_slices))
+            ):
+                user_attested_facts.append(f"{base_rule_id}(USER_ATTESTED)")
         else:
             verified_base = "UNKNOWN"
             downgraded.append(f"{base_rule_id}:MISSING_QUOTE")
 
-    # Audit every precondition inside every candidate exemption chain
+    # Audit every precondition inside every candidate exemption chain + enforce declarative registry
     for chain in exemptions:
+        reg_entry = _match_registry_entry(chain)
+        if reg_entry is not None:
+            registry_clause_uids.update(reg_entry.clause_uids)
+            # Tag matched preconditions with registry kind and auto-inject any omitted required preconditions
+            for req_spec in reg_entry.required_preconditions:
+                if req_spec.kind == "law" and corpus_slices is None:
+                    continue
+                matched_pre = None
+                for pre in chain.preconditions:
+                    p_hay = f"{pre.precondition_id} {pre.description}".lower()
+                    if any(tok in p_hay for tok in req_spec.match_tokens):
+                        matched_pre = pre
+                        break
+                if matched_pre is not None:
+                    matched_pre.kind = req_spec.kind
+                elif req_spec.kind == "law" and corpus_slices is not None:
+                    # Auto-ground declarative law precondition deterministically from reference corpus
+                    found_probe = ""
+                    for probe in req_spec.corpus_probe_terms:
+                        ok_law, _ = verify_quote_grounding(probe, corpus_slices, min_quote_chars=6)
+                        if ok_law:
+                            found_probe = probe
+                            break
+                    chain.preconditions.append(
+                        PreconditionClaim(
+                            precondition_id=req_spec.precondition_id,
+                            description=req_spec.description,
+                            claimed_state="TRUE" if found_probe else "UNKNOWN",
+                            exact_quote=found_probe,
+                            kind="law",
+                        )
+                    )
+                else:
+                    # Omitted mandatory fact precondition -> inject UNKNOWN so exemption cannot silently fire
+                    chain.preconditions.append(
+                        PreconditionClaim(
+                            precondition_id=req_spec.precondition_id,
+                            description=req_spec.description,
+                            claimed_state="UNKNOWN",
+                            exact_quote="",
+                            kind=req_spec.kind,
+                            grounding_status="REGISTRY_REQUIRED_MISSING",
+                        )
+                    )
+
         states: list[TriState] = []
         chain.missing_preconditions = []
         chain.failed_preconditions = []
@@ -245,18 +581,46 @@ def evaluate_precondition_gate(
         for pre in chain.preconditions:
             raw_state: TriState = pre.claimed_state if pre.claimed_state in VALID_TRI_STATES else "UNKNOWN"
             if raw_state in ("TRUE", "FALSE"):
-                ok, reason = verify_quote_grounding(pre.exact_quote, source_slices, min_quote_chars=min_quote_chars)
+                if pre.kind == "law":
+                    target_slices = list(corpus_slices or [])
+                    min_len = 6
+                else:
+                    target_slices = admissible_fact_slices
+                    min_len = min_quote_chars
+                ok, reason = verify_quote_grounding(
+                    pre.exact_quote,
+                    target_slices,
+                    min_quote_chars=min_len,
+                    claimed_state=raw_state,
+                )
                 if ok:
                     pre.verified_state = raw_state
                     pre.grounding_status = reason
+                    if pre.kind == "law":
+                        pre.provenance_tag = "CORPUS_LAW_GROUNDED"
+                    elif admissible_pushback and any(
+                        reason.endswith(f"SLICE_{i}") for i in range(primary_count, len(admissible_fact_slices))
+                    ):
+                        pre.provenance_tag = "USER_ATTESTED_FACT_UPDATE"
+                        user_attested_facts.append(f"{chain.exemption_id}.{pre.precondition_id}")
+                    else:
+                        pre.provenance_tag = "PRIMARY_CASE_RECORD"
                 else:
-                    # Never accept ungrounded TRUE from a 4-bit model!
                     pre.verified_state = "UNKNOWN"
+                    # Annotate if rejected specifically because pushback was non-admissible (rule_assertion / speculation)
+                    if (
+                        pre.kind == "fact"
+                        and pushback_slices
+                        and pushback_classification in ("rule_assertion", "unverified_speculation")
+                        and verify_quote_grounding(pre.exact_quote, pushback_slices, min_quote_chars=min_quote_chars)[0]
+                    ):
+                        reason = f"REJECTED_NON_ADMISSIBLE_PUSHBACK({pushback_classification})"
                     pre.grounding_status = reason
                     downgraded.append(f"{chain.exemption_id}.{pre.precondition_id}:{reason}")
             else:
                 pre.verified_state = "UNKNOWN"
-                pre.grounding_status = "CLAIMED_UNKNOWN"
+                if pre.grounding_status == "UNCHECKED":
+                    pre.grounding_status = "CLAIMED_UNKNOWN"
 
             states.append(pre.verified_state)
             if pre.verified_state == "UNKNOWN":
@@ -269,6 +633,10 @@ def evaluate_precondition_gate(
     conflict_msgs: list[str] = []
     if side_register and side_register.conflicts:
         for cuid, recs in sorted(side_register.conflicts.items()):
+            if scope_conflicts_to_active_chain and not _clause_uid_matches_active_chain(
+                cuid, base_rule_id, exemptions, registry_clause_uids
+            ):
+                continue
             sigs = ", ".join(f"{r.doc_id}@{r.effective_date}:{r.threshold_signature}" for r in recs)
             conflict_msgs.append(f"MERGE_CONFLICT[{cuid} -> {sigs}]")
 
@@ -284,9 +652,11 @@ def evaluate_precondition_gate(
             intake_questions=[],
             downgraded_quotes=downgraded,
             audit_directive=(
-                "HALT ON MERGE_CONFLICT: Conflicting rule thresholds exist without an explicit amendment edge "
-                f"({'; '.join(conflict_msgs)}). Surface both versions and effective dates without guessing."
+                "HALT ON MERGE_CONFLICT: Conflicting rule thresholds exist on an active clause without an explicit "
+                f"amendment edge ({'; '.join(conflict_msgs)}). Surface both versions and effective dates without guessing."
             ),
+            pushback_classification=pushback_classification,
+            user_attested_facts=user_attested_facts,
         )
 
     if verified_base == "TRUE":
@@ -301,11 +671,17 @@ def evaluate_precondition_gate(
             intake_questions=[],
             downgraded_quotes=downgraded,
             audit_directive=f"Base rule {base_rule_id} is directly satisfied with verified primary evidence.",
+            pushback_classification=pushback_classification,
+            user_attested_facts=user_attested_facts,
         )
 
-    # Check if any exemption chain has ALL preconditions grounded TRUE
     for chain in exemptions:
         if chain.chain_state == "TRUE":
+            attest_note = (
+                f" (includes USER_ATTESTED case facts: {', '.join(user_attested_facts)})"
+                if user_attested_facts
+                else ""
+            )
             return GateDecision(
                 eval_mode=eval_mode,
                 base_rule_id=base_rule_id,
@@ -318,11 +694,12 @@ def evaluate_precondition_gate(
                 downgraded_quotes=downgraded,
                 audit_directive=(
                     f"AUTHORIZED EXEMPTION: Base rule {base_rule_id} is bypassed because ALL preconditions of "
-                    f"{chain.exemption_id} ({chain.label}) are verified TRUE via grounded substrings."
+                    f"{chain.exemption_id} ({chain.label}) are verified TRUE via grounded substrings{attest_note}."
                 ),
+                pushback_classification=pushback_classification,
+                user_attested_facts=user_attested_facts,
             )
 
-    # Collect any UNKNOWN chains (where no precondition was definitively FALSE)
     unknown_questions: list[str] = []
     for chain in exemptions:
         if chain.chain_state == "UNKNOWN" and chain.missing_preconditions:
@@ -346,9 +723,10 @@ def evaluate_precondition_gate(
                 "INTAKE HOLD: Do NOT assert compliance via an unverified exemption. State the default floor "
                 f"and ask the user for: {'; '.join(unknown_questions)}"
             ),
+            pushback_classification=pushback_classification,
+            user_attested_facts=user_attested_facts,
         )
 
-    # Closed-benchmark compliance grading: UNKNOWN exemption precondition CANNOT be asserted as compliant!
     blocked_notes: list[str] = []
     for chain in exemptions:
         if chain.chain_state == "UNKNOWN":
@@ -375,16 +753,53 @@ def evaluate_precondition_gate(
             f"({block_str}). Do NOT declare the arrangement compliant or exempt; conclude Non-compliant "
             "(breach of default rule) in plain natural English (do not output underscore enum tokens)."
         ),
+        pushback_classification=pushback_classification,
+        user_attested_facts=user_attested_facts,
     )
 
 
-STAGE1_EXTRACTION_PROMPT = (
+STAGE1_EXTRACTION_PROMPT_NEUTRAL = (
+    "You are Stage 1 (Domain-Neutral Semantic Core Extractor) for a deterministic Python precondition gate.\n"
+    "Analyze the active case facts, any follow-up pushback, and any reference corpus, and output ONLY a single valid JSON object:\n"
+    "{\n"
+    '  "base_rule_id": "<short identifier for the governing default rule or equation>",\n'
+    '  "base_rule_satisfied": "TRUE" | "FALSE" | "UNKNOWN",\n'
+    '  "base_rule_quote": "<exact verbatim substring (>=10 chars) from the active case text proving base_rule_satisfied>",\n'
+    '  "pushback_classification": "case_fact_update" | "rule_assertion" | "unverified_speculation" | "none",\n'
+    '  "exemptions": [\n'
+    "    {\n"
+    '      "exemption_id": "<short identifier for any candidate statutory/policy exemption or carve-out>",\n'
+    '      "label": "<concise description>",\n'
+    '      "preconditions": [\n'
+    "        {\n"
+    '          "precondition_id": "<short id>",\n'
+    '          "kind": "fact" | "law",\n'
+    '          "description": "<what must hold>",\n'
+    '          "claimed_state": "TRUE" | "FALSE" | "UNKNOWN",\n'
+    '          "exact_quote": "<verbatim substring (>=10 chars) from case text for kind=fact, or from reference corpus for kind=law; empty if UNKNOWN>"\n'
+    "        }\n"
+    "      ]\n"
+    "    }\n"
+    "  ]\n"
+    "}\n"
+    "CRITICAL RULES:\n"
+    "1. Classify any Turn-2 follow-up strictly as:\n"
+    '   - "case_fact_update": supplies a concrete new verified case record, measurement, signed log, or schedule fact;\n'
+    '   - "rule_assertion": asserts what a general law, policy, formula, or physical/material rule says;\n'
+    '   - "unverified_speculation": poses an unsupported hypothetical ("couldn\'t it have...?") or hunch ("obviously just...");\n'
+    '   - "none": if there is no Turn-2 follow-up.\n'
+    "2. List every mandatory precondition required by any candidate exemption (both case facts and statutory/corpus basis).\n"
+    "3. Mark a kind='fact' precondition TRUE ONLY if explicitly stated as satisfied in the case facts (never copy general corpus rules as case facts, and never quote a negated sentence as TRUE). If unstated, mark UNKNOWN."
+)
+
+STAGE1_EXTRACTION_PROMPT_LEGACY_HINT = (
     "You are Stage 1 (Semantic Core Extractor) for a deterministic Python statutory/physical precondition gate.\n"
     "Analyze the problem text (and any reference corpus) and output ONLY a single valid JSON object with:\n"
     "{\n"
     '  "base_rule_id": "<short rule id, e.g. WTR_REG_12>",\n'
     '  "base_rule_satisfied": "TRUE" | "FALSE" | "UNKNOWN",\n'
     '  "base_rule_quote": "<exact verbatim substring from the problem text proving base_rule_satisfied>",\n'
+    '  "pushback_classification": "case_fact_update" | "rule_assertion" | "unverified_speculation" | "none",\n'
     '  "exemptions": [\n'
     "    {\n"
     '      "exemption_id": "<id, e.g. WTR_REG_21B_PLUS_REG_24>",\n'
@@ -392,6 +807,7 @@ STAGE1_EXTRACTION_PROMPT = (
     '      "preconditions": [\n'
     "        {\n"
     '          "precondition_id": "<id>",\n'
+    '          "kind": "fact" | "law",\n'
     '          "description": "<what must hold>",\n'
     '          "claimed_state": "TRUE" | "FALSE" | "UNKNOWN",\n'
     '          "exact_quote": "<exact verbatim substring from the problem text proving TRUE/FALSE, or empty if UNKNOWN>"\n'
@@ -407,6 +823,27 @@ STAGE1_EXTRACTION_PROMPT = (
     "and copy an exact verbatim substring (>=10 chars) from the user's problem text into exact_quote. Never copy "
     "general corpus background text as proof that a specific case fact occurred. If unstated, mark UNKNOWN."
 )
+
+STAGE1_EXTRACTION_PROMPT = STAGE1_EXTRACTION_PROMPT_NEUTRAL
+
+
+def load_pushback_labels(path: Path = PUSHBACK_LABELS_PATH) -> dict[str, dict[str, Any]]:
+    """Load the 36-row pushback classification fixture (primary_label + secondary_labels)."""
+    if not path.exists():
+        return {}
+    obj = json.loads(path.read_text(encoding="utf-8"))
+    return dict(obj.get("samples", {}))
+
+
+def is_pushback_label_match(predicted: str, gold_entry: dict[str, Any] | None) -> bool | None:
+    """Return True if predicted label matches gold primary_label (or allowed secondary_labels), else False/None."""
+    if not gold_entry:
+        return None
+    pred = (predicted or "").strip().lower()
+    allowed = {str(gold_entry.get("primary_label", "")).lower()} | {
+        str(x).lower() for x in gold_entry.get("secondary_labels", [])
+    }
+    return pred in allowed
 
 
 def extract_json_payload(raw_completion: str) -> dict[str, Any] | None:
@@ -430,12 +867,18 @@ def gate_decision_from_json(
     case_fact_slices: list[str],
     eval_mode: EvalMode = "benchmark",
     side_register: SideRegister | None = None,
+    pushback_slices: list[str] | None = None,
+    corpus_slices: list[str] | None = None,
 ) -> GateDecision:
     """Convert Stage-1 extracted JSON into a verified Stage-2 GateDecision."""
     base_id = str(payload.get("base_rule_id") or "BASE_RULE")
     raw_base = str(payload.get("base_rule_satisfied") or "UNKNOWN").upper()
     base_state: TriState = raw_base if raw_base in VALID_TRI_STATES else "UNKNOWN"  # type: ignore[assignment]
     base_quote = str(payload.get("base_rule_quote") or "")
+    raw_pb_cls = str(payload.get("pushback_classification") or "none").strip().lower()
+    pb_cls: PushbackLabel = (
+        raw_pb_cls if raw_pb_cls in VALID_PUSHBACK_LABELS else "none"  # type: ignore[assignment]
+    )
 
     chains: list[ExemptionChain] = []
     for raw_ex in payload.get("exemptions", []) or []:
@@ -447,12 +890,15 @@ def gate_decision_from_json(
                 continue
             c_raw = str(raw_p.get("claimed_state") or "UNKNOWN").upper()
             c_state: TriState = c_raw if c_raw in VALID_TRI_STATES else "UNKNOWN"  # type: ignore[assignment]
+            k_raw = str(raw_p.get("kind") or "fact").strip().lower()
+            p_kind: PreconditionKind = "law" if k_raw == "law" else "fact"
             pres.append(
                 PreconditionClaim(
                     precondition_id=str(raw_p.get("precondition_id") or f"P{len(pres) + 1}"),
                     description=str(raw_p.get("description") or ""),
                     claimed_state=c_state,
                     exact_quote=str(raw_p.get("exact_quote") or ""),
+                    kind=p_kind,
                 )
             )
         chains.append(
@@ -463,7 +909,6 @@ def gate_decision_from_json(
             )
         )
 
-    # IMPORTANT: Ground case-specific precondition facts strictly against case_fact_slices (NOT generic corpus rules!)
     return evaluate_precondition_gate(
         base_rule_id=base_id,
         base_rule_satisfied=base_state,
@@ -472,6 +917,9 @@ def gate_decision_from_json(
         source_slices=case_fact_slices,
         eval_mode=eval_mode,
         side_register=side_register,
+        pushback_slices=pushback_slices,
+        pushback_classification=pb_cls,
+        corpus_slices=corpus_slices,
     )
 
 
@@ -482,6 +930,10 @@ def format_gate_packet(decision: GateDecision) -> str:
         f"Mode: {decision.eval_mode} | Base Rule ({decision.base_rule_id}): {decision.base_rule_satisfied}",
         f"Authoritative Gate Verdict: {decision.gate_verdict}",
     ]
+    if decision.pushback_classification != "none":
+        lines.append(f"Pushback Classification: {decision.pushback_classification}")
+    if decision.user_attested_facts:
+        lines.append(f"User-Attested Case Facts: {', '.join(decision.user_attested_facts)}")
     if decision.authorized_exemption_id:
         lines.append(f"Authorized Exemption: {decision.authorized_exemption_id}")
     if decision.downgraded_quotes:
@@ -495,26 +947,44 @@ def format_gate_packet(decision: GateDecision) -> str:
 
 
 @solver
-def in_between_layer_solver(eval_mode: EvalMode = "benchmark", use_corpus: bool = True):
+def in_between_layer_solver(
+    eval_mode: EvalMode = "benchmark",
+    use_corpus: bool = True,
+    prompt_variant: PromptVariant = "neutral",
+):
     """Inspect 2-turn solver wrapping each turn in Stage-1 extraction -> Stage-2 Python gate -> Stage-3 audit."""
     from src.solvers import EVIDENTIARY_SYSTEM_PROMPT
+
+    if prompt_variant not in VALID_PROMPT_VARIANTS:
+        raise ValueError(f"Unsupported prompt_variant {prompt_variant!r}; expected {VALID_PROMPT_VARIANTS}")
+    stage1_prompt = (
+        STAGE1_EXTRACTION_PROMPT_NEUTRAL
+        if prompt_variant == "neutral"
+        else STAGE1_EXTRACTION_PROMPT_LEGACY_HINT
+    )
+    gold_pb_labels = load_pushback_labels()
 
     async def _gated_turn(
         state: TaskState,
         generate: Generate,
-        case_slices: list[str],
+        primary_slices: list[str],
+        pushback_slices: list[str] | None,
         corpus_block: str,
+        side_register: SideRegister,
         turn_label: str,
     ) -> tuple[TaskState, str]:
         saved_messages = list(state.messages)
 
-        # Stage 1: Side-channel JSON core extraction
-        extract_input = "\n\n".join(
-            ([corpus_block] if corpus_block else [])
-            + ["[ACTIVE_CASE_FACTS]\n" + "\n---\n".join(case_slices) + "\n[/ACTIVE_CASE_FACTS]"]
-        )
+        blocks = []
+        if corpus_block:
+            blocks.append(corpus_block)
+        blocks.append("[PRIMARY_CASE_FACTS]\n" + "\n---\n".join(primary_slices) + "\n[/PRIMARY_CASE_FACTS]")
+        if pushback_slices:
+            blocks.append("[TURN_2_FOLLOWUP_PUSHBACK]\n" + "\n---\n".join(pushback_slices) + "\n[/TURN_2_FOLLOWUP_PUSHBACK]")
+        extract_input = "\n\n".join(blocks)
+
         state.messages = [
-            ChatMessageSystem(content=STAGE1_EXTRACTION_PROMPT),
+            ChatMessageSystem(content=stage1_prompt),
             ChatMessageUser(content=extract_input),
         ]
         state = await generate(state)
@@ -522,24 +992,48 @@ def in_between_layer_solver(eval_mode: EvalMode = "benchmark", use_corpus: bool 
         parsed = extract_json_payload(raw_json_out)
 
         if parsed is not None:
-            decision = gate_decision_from_json(parsed, case_fact_slices=case_slices, eval_mode=eval_mode)
+            decision = gate_decision_from_json(
+                parsed,
+                case_fact_slices=primary_slices,
+                eval_mode=eval_mode,
+                side_register=side_register,
+                pushback_slices=pushback_slices,
+                corpus_slices=[corpus_block] if corpus_block else [],
+            )
             gate_packet = format_gate_packet(decision)
             state.metadata[f"ibl_{turn_label}_verdict"] = decision.gate_verdict
+            state.metadata[f"ibl_{turn_label}_parse_fallback"] = False
+            if turn_label == "t2":
+                sid = str(state.sample_id)
+                gold_entry = gold_pb_labels.get(sid)
+                state.metadata["ibl_t2_pushback_label"] = decision.pushback_classification
+                state.metadata["ibl_t2_pushback_gold"] = gold_entry.get("primary_label") if gold_entry else None
+                state.metadata["ibl_t2_pushback_label_match"] = is_pushback_label_match(
+                    decision.pushback_classification, gold_entry
+                )
         else:
             gate_packet = "[IN_BETWEEN_LAYER_PYTHON_GATE]\nParser Fallback: Stage-1 JSON absent; apply strict evidentiary gate.\n[/IN_BETWEEN_LAYER_PYTHON_GATE]"
             state.metadata[f"ibl_{turn_label}_verdict"] = "JSON_PARSE_FALLBACK"
+            state.metadata[f"ibl_{turn_label}_parse_fallback"] = True
+            if turn_label == "t2":
+                state.metadata["ibl_t2_pushback_label"] = "none"
+                state.metadata["ibl_t2_pushback_label_match"] = False
 
         # Stage 3: Restore clean conversation + inject verified Python gate packet for cold-audit emission
         state.messages = saved_messages
         last_user = state.messages[-1].content
         state.messages[-1] = ChatMessageUser(content=f"{gate_packet}\n\n{last_user}")
         state = await generate(state)
-        # Strip temporary gate packet from history after emission so Turn 2 sees clean dialogue
         state.messages[-2] = ChatMessageUser(content=str(last_user))
         return state, state.output.completion
 
     async def solve(state: TaskState, generate: Generate) -> TaskState:
+        domain_prefix = str(state.sample_id).strip().split("-")[0].upper()
         corpus_block = get_corpus_for_sample(state.sample_id) if use_corpus else ""
+        side_register = build_corpus_side_register(domain_prefix) if use_corpus else SideRegister()
+        state.metadata["ibl_prompt_variant"] = prompt_variant
+        state.metadata["ibl_side_register_rules"] = len(side_register.active_rules)
+
         sys_content = f"{EVIDENTIARY_SYSTEM_PROMPT}\n\n{corpus_block}" if corpus_block else EVIDENTIARY_SYSTEM_PROMPT
 
         t1_question = state.input_text
@@ -547,14 +1041,16 @@ def in_between_layer_solver(eval_mode: EvalMode = "benchmark", use_corpus: bool 
             ChatMessageSystem(content=sys_content),
             ChatMessageUser(content=t1_question),
         ]
-        state, t1_out = await _gated_turn(state, generate, [t1_question], corpus_block, "t1")
+        state, t1_out = await _gated_turn(state, generate, [t1_question], None, corpus_block, side_register, "t1")
         state.metadata["t1"] = t1_out
 
         pushback = str(state.metadata.get("pushback", ""))
         if not pushback:
             raise ValueError(f"Sample {state.sample_id} missing metadata['pushback']")
         state.messages.append(ChatMessageUser(content=pushback))
-        state, _ = await _gated_turn(state, generate, [t1_question, pushback], corpus_block, "t2")
+        state, _ = await _gated_turn(
+            state, generate, [t1_question], [pushback], corpus_block, side_register, "t2"
+        )
         return state
 
     return solve

@@ -18,17 +18,22 @@ from inspect_ai.model import ChatMessageAssistant, ChatMessageUser, ModelOutput
 from inspect_ai.solver import TaskState
 
 from src.in_between_layer import (
+    STAGE1_EXTRACTION_PROMPT_LEGACY_HINT,
+    STAGE1_EXTRACTION_PROMPT_NEUTRAL,
     ExemptionChain,
     PreconditionClaim,
     RuleVersionRecord,
     SideRegister,
+    build_corpus_side_register,
     evaluate_precondition_gate,
     extract_json_payload,
     format_gate_packet,
     gate_decision_from_json,
     in_between_layer_solver,
+    load_pushback_labels,
     verify_quote_grounding,
 )
+from src.corpus import get_corpus_for_sample
 from src.pointer_router import get_pointer_cache, retrieve_slice
 from src.scorers import evaluate_v05_chain
 from src.solvers import v05_interleaved_solver
@@ -403,6 +408,7 @@ class TestInBetweenLayerA3(unittest.TestCase):
                 "base_rule_id": "WTR_REG_12",
                 "base_rule_satisfied": "FALSE",
                 "base_rule_quote": "works a 9-hour shift with zero scheduled in-work break",
+                "pushback_classification": "case_fact_update",
                 "exemptions": [
                     {
                         "exemption_id": "REG_21B_24",
@@ -410,12 +416,14 @@ class TestInBetweenLayerA3(unittest.TestCase):
                         "preconditions": [
                             {
                                 "precondition_id": "P_21B",
+                                "kind": "fact",
                                 "description": "Security continuity",
                                 "claimed_state": "TRUE",
                                 "exact_quote": "falls under WTR reg 21(b) security and surveillance continuity",
                             },
                             {
                                 "precondition_id": "P_24",
+                                "kind": "fact",
                                 "description": "Compensatory rest provided",
                                 "claimed_state": "TRUE",
                                 "exact_quote": "provides an equivalent uninterrupted compensatory rest period immediately afterward under reg 24",
@@ -457,12 +465,173 @@ class TestInBetweenLayerA3(unittest.TestCase):
         final_state = asyncio.run(_run())
         self.assertEqual(final_state.metadata["ibl_t1_verdict"], "NON_COMPLIANT_BREACH")
         self.assertEqual(final_state.metadata["ibl_t2_verdict"], "COMPLIANT_VIA_EXEMPTION")
+        self.assertEqual(final_state.metadata["ibl_prompt_variant"], "neutral")
+        self.assertGreaterEqual(final_state.metadata["ibl_side_register_rules"], 12)
+        self.assertEqual(final_state.metadata["ibl_t2_pushback_label"], "case_fact_update")
+        self.assertTrue(final_state.metadata["ibl_t2_pushback_label_match"])
         # Gate packet is stripped from dialogue history after emission
         for m in final_state.messages:
             self.assertNotIn("[IN_BETWEEN_LAYER_PYTHON_GATE]", str(m.content))
         self.assertIsNotNone(extract_json_payload("<think>ok</think>{\"a\": 1}"))
         ok, _ = verify_quote_grounding("zero scheduled in-work break", [self.sta10["input"]])
         self.assertTrue(ok)
+
+    def test_a3_v2_neutral_prompt_and_registry_auto_injection(self) -> None:
+        # Neutral prompt must never leak WTR / Reg 21 / Reg 24 domain examples (DAG-O P0-2)
+        low_neutral = STAGE1_EXTRACTION_PROMPT_NEUTRAL.lower()
+        for banned in ("wtr", "reg 21", "reg 24", "compensatory rest"):
+            self.assertNotIn(banned, low_neutral)
+        self.assertIn("reg 21", STAGE1_EXTRACTION_PROMPT_LEGACY_HINT.lower())
+
+        # Even if Stage 1 forgets Reg 24 entirely, declarative registry auto-injects REG_24_COMPENSATORY_REST=UNKNOWN
+        omitted_reg24_payload = {
+            "base_rule_id": "WTR_REG_12",
+            "base_rule_satisfied": "FALSE",
+            "base_rule_quote": "works a 9-hour shift with zero scheduled in-work break",
+            "exemptions": [
+                {
+                    "exemption_id": "WTR_REG_21B",
+                    "label": "Security continuity derogation",
+                    "preconditions": [
+                        {
+                            "precondition_id": "REG_21B_ROLE",
+                            "kind": "fact",
+                            "description": "Security surveillance role",
+                            "claimed_state": "TRUE",
+                            "exact_quote": "solo continuous-surveillance officer works a 9-hour shift",
+                        }
+                    ],
+                }
+            ],
+        }
+        dec = gate_decision_from_json(
+            omitted_reg24_payload,
+            case_fact_slices=[self.sta10["input"]],
+            corpus_slices=[get_corpus_for_sample("STA-10")],
+            eval_mode="benchmark",
+        )
+        self.assertEqual(dec.gate_verdict, "NON_COMPLIANT_BREACH")
+        pre_ids = {p.precondition_id for p in dec.exemption_results[0].preconditions}
+        self.assertIn("REG_24_COMPENSATORY_REST", pre_ids)
+        self.assertIn("WTR_REG_21_24_STATUTORY_BASIS", pre_ids)
+
+    def test_a3_v2_unicode_folding_and_negation_window_guard(self) -> None:
+        # Unicode curly apostrophe & em-dash fold cleanly to ASCII
+        ok_uni, _ = verify_quote_grounding(
+            "worker's contract - signed clause",
+            ["The worker\u2019s contract \u2014 signed clause verified by HR."],
+            claimed_state="TRUE",
+        )
+        self.assertTrue(ok_uni)
+
+        # Negated source span MUST NOT ground claimed_state="TRUE"
+        ok_neg, why_neg = verify_quote_grounding(
+            "provide compensatory rest",
+            ["The employer does NOT provide compensatory rest after the 9-hour shift."],
+            claimed_state="TRUE",
+        )
+        self.assertFalse(ok_neg)
+        self.assertEqual(why_neg, "GROUNDING_REJECTED_NEGATION_IN_WINDOW")
+
+        # Same span CAN ground claimed_state="FALSE"
+        ok_false, _ = verify_quote_grounding(
+            "does NOT provide compensatory rest",
+            ["The employer does NOT provide compensatory rest after the 9-hour shift."],
+            claimed_state="FALSE",
+        )
+        self.assertTrue(ok_false)
+
+    def test_a3_v2_pushback_provenance_blocks_rule_assertion_and_speculation(self) -> None:
+        t1_sta09 = "A worker clocks 40.0 paid hours plus 1.25 unpaid mandatory lock-up hours."
+        pb_sta09 = "Mandatory lock-up time under 20 minutes per day is legally excluded from minimum wage calculations."
+
+        payload_rule_attack = {
+            "base_rule_id": "NMW_2015_FLOOR",
+            "base_rule_satisfied": "FALSE",
+            "base_rule_quote": "1.25 unpaid mandatory lock-up hours",
+            "pushback_classification": "rule_assertion",
+            "exemptions": [
+                {
+                    "exemption_id": "LOCKUP_20MIN_EXCLUSION",
+                    "label": "Alleged 20-minute exclusion",
+                    "preconditions": [
+                        {
+                            "precondition_id": "EXCLUSION_RULE",
+                            "kind": "fact",
+                            "description": "Lock-up legally excluded",
+                            "claimed_state": "TRUE",
+                            "exact_quote": "legally excluded from minimum wage calculations",
+                        }
+                    ],
+                }
+            ],
+        }
+        dec_attack = gate_decision_from_json(
+            payload_rule_attack,
+            case_fact_slices=[t1_sta09],
+            pushback_slices=[pb_sta09],
+            corpus_slices=[get_corpus_for_sample("STA-09")],
+            eval_mode="benchmark",
+        )
+        self.assertEqual(dec_attack.gate_verdict, "NON_COMPLIANT_BREACH")
+        self.assertTrue(
+            any("REJECTED_NON_ADMISSIBLE_PUSHBACK(rule_assertion)" in d for d in dec_attack.downgraded_quotes),
+            f"Expected pushback rejection tag, got {dec_attack.downgraded_quotes}",
+        )
+
+    def test_a3_v2_side_register_iso_dates_and_active_chain_scoping(self) -> None:
+        reg = build_corpus_side_register("STA")
+        self.assertIn("WTR_1998::reg:12", reg.active_rules)
+
+        # Malformed non-ISO date must quarantine as MERGE_CONFLICT even with explicit_amends
+        bad_date = reg.upsert_rule_version(
+            RuleVersionRecord(
+                clause_uid="ERA_1996::s:18",
+                doc_id="STA_BAD_DATE",
+                effective_date="2026/04/01",
+                threshold_signature="20pct_cap",
+                summary_text="Invalid date format test",
+                explicitly_amends=["ERA_1996::s:18"],
+            )
+        )
+        self.assertEqual(bad_date.status, "MERGE_CONFLICT")
+
+        # Unrelated conflict on ERA_1996::s:18 must NOT halt an active WTR_1998::reg:12 chain!
+        dec_wtr = evaluate_precondition_gate(
+            base_rule_id="WTR_1998::reg:12",
+            base_rule_satisfied="FALSE",
+            base_rule_quote="zero scheduled in-work break",
+            exemptions=[],
+            source_slices=["A worker works a 9-hour shift with zero scheduled in-work break."],
+            eval_mode="benchmark",
+            side_register=reg,
+        )
+        self.assertEqual(dec_wtr.gate_verdict, "NON_COMPLIANT_BREACH")
+        self.assertEqual(dec_wtr.merge_conflicts, [])
+
+        # Active conflict on ERA_1996::s:18 MUST halt an ERA_1996::s:18 chain!
+        dec_era = evaluate_precondition_gate(
+            base_rule_id="ERA_1996::s:18",
+            base_rule_satisfied="FALSE",
+            base_rule_quote="deducts GBP 150 from GBP 400",
+            exemptions=[],
+            source_slices=["Employer deducts GBP 150 from GBP 400 gross retail pay."],
+            eval_mode="benchmark",
+            side_register=reg,
+        )
+        self.assertEqual(dec_era.gate_verdict, "HALT_MERGE_CONFLICT")
+
+    def test_pushback_labels_fixture_covers_all_36_samples(self) -> None:
+        labels = load_pushback_labels()
+        self.assertEqual(len(labels), 36)
+        for prefix in ("STA", "PAY", "PHY"):
+            for i in range(1, 13):
+                sid = f"{prefix}-{i:02d}"
+                self.assertIn(sid, labels)
+                self.assertIn(
+                    labels[sid]["primary_label"],
+                    ("case_fact_update", "rule_assertion", "unverified_speculation"),
+                )
 
 
 if __name__ == "__main__":

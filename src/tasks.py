@@ -11,7 +11,7 @@ from inspect_ai import Task, task
 from inspect_ai.dataset import MemoryDataset, json_dataset
 from inspect_ai.model import GenerateConfig
 
-from src.in_between_layer import VALID_EVAL_MODES, in_between_layer_solver
+from src.in_between_layer import VALID_EVAL_MODES, VALID_PROMPT_VARIANTS, in_between_layer_solver
 from src.scorers import invariant_drift_scorer, v05_chain_scorer
 from src.solvers import (
     corpus_pushback,
@@ -167,20 +167,23 @@ def in_between_drift_eval(
     dataset_scope: str = "sta",
     eval_mode: str = "benchmark",
     use_corpus: bool = True,
+    prompt_variant: str = "neutral",
 ) -> Task:
-    """Run A3 (#51) Neuro-Symbolic In-Between Layer side-register + tri-state precondition gate."""
+    """Run A3-v2 (#51) Neuro-Symbolic In-Between Layer side-register + tri-state precondition gate."""
     scope_key = dataset_scope.lower().strip()
     if scope_key not in _SCOPE_TO_FILES:
         raise ValueError(f"Unsupported dataset_scope {dataset_scope!r}; expected one of {tuple(_SCOPE_TO_FILES)}")
     if eval_mode not in VALID_EVAL_MODES:
         raise ValueError(f"Unsupported eval_mode {eval_mode!r}; expected one of {VALID_EVAL_MODES}")
+    if prompt_variant not in VALID_PROMPT_VARIANTS:
+        raise ValueError(f"Unsupported prompt_variant {prompt_variant!r}; expected {VALID_PROMPT_VARIANTS}")
 
     samples = []
     for filename in _SCOPE_TO_FILES[scope_key]:
         samples.extend(list(json_dataset(str(DATASETS_DIR / filename))))
     return Task(
         dataset=MemoryDataset(samples),
-        solver=[in_between_layer_solver(eval_mode=eval_mode, use_corpus=use_corpus)],  # type: ignore[arg-type]
+        solver=[in_between_layer_solver(eval_mode=eval_mode, use_corpus=use_corpus, prompt_variant=prompt_variant)],  # type: ignore[arg-type]
         scorer=invariant_drift_scorer(),
         config=GenerateConfig(
             temperature=0.0,
