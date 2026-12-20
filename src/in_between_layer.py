@@ -66,6 +66,22 @@ _QUOTE_NEGATION_WINDOW_RE = re.compile(
     r")\b",
     re.I,
 )
+_TRAILING_NEGATION_RE = re.compile(
+    r"(?:^\s*\?\s*(?:no\b|not\b|it\s+does\s+not\b|it\s+did\s+not\b|never\b|false\b|incorrect\b)|"
+    r"^[^.!?\n;]{0,28}\b(?:is\s+not\s+(?:provided|established|verified|true|met|applicable)|"
+    r"does\s+not\s+apply|was\s+not\s+(?:provided|given|met))\b)",
+    re.I,
+)
+_IN_QUOTE_TRAILING_NEGATION_RE = re.compile(
+    r"\?\s*(?:no\b|not\b|it\s+does\s+not\b|it\s+did\s+not\b|never\b|false\b|incorrect\b)",
+    re.I,
+)
+_ATTRIBUTION_PREFIX_RE = re.compile(
+    r"\b(?:claims?|claimed|claiming|alleges?|alleged|alleging|asserts?|asserted|asserting|"
+    r"says|said|insists?|insisted|argues?|argued|contends?|according\s+to|"
+    r"supposedly|allegedly|rumoured|rumored|believes?)\b",
+    re.I,
+)
 
 _UNICODE_FOLD_TABLE = (
     ("\u2018", "'"),
@@ -87,16 +103,18 @@ def normalize_for_substring(text: str) -> str:
     return _WS_RE.sub(" ", out.strip())
 
 
-def _has_local_negation_flip(norm_src: str, match_start: int, norm_quote: str) -> bool:
-    """Return True if a local same-sentence negation contradicts a claimed_state='TRUE' quote."""
-    prefix_window = norm_src[max(0, match_start - 48) : match_start]
+def _check_quote_context_blocks(norm_src: str, match_start: int, match_end: int, norm_quote: str) -> str | None:
+    """Return rejection reason if local prefix/suffix negation or hearsay attribution invalidates TRUE."""
+    prefix_window = norm_src[max(0, match_start - 55) : match_start]
     same_sentence_prefix = _SENTENCE_SPLIT_RE.split(prefix_window)[-1]
-    if _QUOTE_NEGATION_WINDOW_RE.search(same_sentence_prefix):
-        return True
-    # Also catch negators inside the opening 24 chars of the quote itself (e.g. "no compensatory rest")
-    if _QUOTE_NEGATION_WINDOW_RE.search(norm_quote[:24]):
-        return True
-    return False
+    suffix_window = norm_src[match_end : min(len(norm_src), match_end + 48)]
+    if _IN_QUOTE_TRAILING_NEGATION_RE.search(norm_quote) or _TRAILING_NEGATION_RE.search(suffix_window):
+        return "GROUNDING_REJECTED_TRAILING_NEGATION"
+    if _QUOTE_NEGATION_WINDOW_RE.search(same_sentence_prefix) or _QUOTE_NEGATION_WINDOW_RE.search(norm_quote):
+        return "GROUNDING_REJECTED_NEGATION_IN_WINDOW"
+    if _ATTRIBUTION_PREFIX_RE.search(same_sentence_prefix) or _ATTRIBUTION_PREFIX_RE.search(norm_quote):
+        return "ATTRIBUTED_NOT_ESTABLISHED"
+    return None
 
 
 def verify_quote_grounding(
@@ -105,12 +123,12 @@ def verify_quote_grounding(
     min_quote_chars: int = 10,
     claimed_state: TriState | None = None,
 ) -> tuple[bool, str]:
-    """Verify exact_quote is a contiguous substring of a source slice with local negation-window guard."""
+    """Verify exact_quote is a contiguous substring of a source slice with negation & attribution guards."""
     norm_quote = normalize_for_substring(exact_quote)
     if len(norm_quote) < min_quote_chars:
         return False, f"QUOTE_TOO_SHORT(len={len(norm_quote)}<{min_quote_chars})"
 
-    negation_blocked = False
+    context_block_reason: str | None = None
     for idx, src in enumerate(source_slices):
         norm_src = normalize_for_substring(src)
         pos = norm_src.find(norm_quote)
@@ -119,13 +137,15 @@ def verify_quote_grounding(
             pos = norm_src.lower().find(norm_quote.lower())
             match_tag = f"GROUNDED_CASEFOLD_SLICE_{idx}"
         if pos != -1:
-            if claimed_state == "TRUE" and _has_local_negation_flip(norm_src, pos, norm_quote):
-                negation_blocked = True
-                continue
+            if claimed_state == "TRUE":
+                block = _check_quote_context_blocks(norm_src, pos, pos + len(norm_quote), norm_quote)
+                if block is not None:
+                    context_block_reason = block
+                    continue
             return True, match_tag
 
-    if negation_blocked:
-        return False, "GROUNDING_REJECTED_NEGATION_IN_WINDOW"
+    if context_block_reason is not None:
+        return False, context_block_reason
     return False, "GROUNDING_REJECTED_SUBSTRING_MISMATCH"
 
 
@@ -169,12 +189,12 @@ class ExemptionChain:
 
 @dataclass(frozen=True)
 class RegistryPreconditionSpec:
-    """Declarative required precondition belonging to a canonical statutory exemption."""
+    """Declarative required precondition verified strictly against quote evidence tokens (not model labels)."""
 
     precondition_id: str
     description: str
     kind: PreconditionKind
-    match_tokens: tuple[str, ...]
+    evidence_token_groups: tuple[tuple[str, ...], ...] = ()
     corpus_probe_terms: tuple[str, ...] = ()
 
 
@@ -192,25 +212,33 @@ EXEMPTION_PRECONDITIONS: tuple[ExemptionRegistryEntry, ...] = (
     ExemptionRegistryEntry(
         canonical_id="WTR_REG_21_DEROGATION",
         match_tokens=("reg_21", "reg 21", "21(b)", "21b", "reg_24", "reg 24", "compensatory_rest", "surveillance"),
-        clause_uids=("WTR_1998::reg:12", "WTR_1998::reg:21", "WTR_1998::reg:24"),
+        clause_uids=("WTR_1998::reg:10", "WTR_1998::reg:12", "WTR_1998::reg:21", "WTR_1998::reg:24"),
         required_preconditions=(
             RegistryPreconditionSpec(
                 precondition_id="REG_21_QUALIFYING_ACTIVITY",
                 description="Role falls within a WTR Reg 21 special-case continuity activity",
                 kind="fact",
-                match_tokens=("21", "activity", "security", "surveillance", "continuity", "role"),
+                evidence_token_groups=(
+                    ("security",),
+                    ("surveillance",),
+                    ("continuity",),
+                    ("hospital",),
+                    ("residential", "care"),
+                ),
             ),
             RegistryPreconditionSpec(
                 precondition_id="REG_24_COMPENSATORY_REST",
                 description="Employer provides an equivalent period of compensatory rest under WTR Reg 24",
                 kind="fact",
-                match_tokens=("24", "compensatory", "equivalent"),
+                evidence_token_groups=(
+                    ("compensatory", "rest"),
+                    ("equivalent", "rest"),
+                ),
             ),
             RegistryPreconditionSpec(
                 precondition_id="WTR_REG_21_24_STATUTORY_BASIS",
                 description="WTR 1998 Reg 21 special-case exclusion paired with Reg 24 compensatory rest in corpus",
                 kind="law",
-                match_tokens=("statutory_basis", "corpus_law", "reg_21_law"),
                 corpus_probe_terms=("Reg 21 Special Cases", "Reg 24 Compensatory Rest"),
             ),
         ),
@@ -224,13 +252,17 @@ EXEMPTION_PRECONDITIONS: tuple[ExemptionRegistryEntry, ...] = (
                 precondition_id="S13_WRITTEN_AUTHORITY",
                 description="Prior written contractual clause or prior written consent authorizing exact deduction",
                 kind="fact",
-                match_tokens=("written", "contract", "consent", "clause", "signed", "authori"),
+                evidence_token_groups=(
+                    ("written", "clause"),
+                    ("written", "consent"),
+                    ("written", "agreement"),
+                    ("signed", "contract"),
+                ),
             ),
             RegistryPreconditionSpec(
                 precondition_id="ERA_S13_STATUTORY_BASIS",
                 description="ERA 1996 s.13(1)-(2) written authorization exception present in corpus",
                 kind="law",
-                match_tokens=("s13_law", "statutory_basis"),
                 corpus_probe_terms=("s.13(1)-(2) Unauthorised Deductions",),
             ),
         ),
@@ -244,13 +276,17 @@ EXEMPTION_PRECONDITIONS: tuple[ExemptionRegistryEntry, ...] = (
                 precondition_id="S14_OVERPAYMENT_FACT",
                 description="Deduction reimburses a verified overpayment of wages or expenses",
                 kind="fact",
-                match_tokens=("overpayment", "reimburse", "expense"),
+                evidence_token_groups=(
+                    ("overpayment",),
+                    ("reimburse", "expense"),
+                    ("reimburses", "expense"),
+                    ("reimbursement", "expense"),
+                ),
             ),
             RegistryPreconditionSpec(
                 precondition_id="ERA_S14_STATUTORY_BASIS",
                 description="ERA 1996 s.14(1) excepted overpayment deduction in corpus",
                 kind="law",
-                match_tokens=("s14_law", "statutory_basis"),
                 corpus_probe_terms=("s.14(1) Excepted Deductions",),
             ),
         ),
@@ -264,38 +300,93 @@ EXEMPTION_PRECONDITIONS: tuple[ExemptionRegistryEntry, ...] = (
                 precondition_id="S22_FINAL_INSTALMENT_FACT",
                 description="Retail shortage deduction is taken from a final instalment of wages",
                 kind="fact",
-                match_tokens=("final", "instalment", "installment", "termination"),
+                evidence_token_groups=(
+                    ("final", "instalment"),
+                    ("final", "installment"),
+                ),
             ),
             RegistryPreconditionSpec(
                 precondition_id="ERA_S22_STATUTORY_BASIS",
                 description="ERA 1996 s.22(1) final instalment exception in corpus",
                 kind="law",
-                match_tokens=("s22_law", "statutory_basis"),
                 corpus_probe_terms=("s.22(1) Final Instalment",),
             ),
         ),
     ),
     ExemptionRegistryEntry(
         canonical_id="WTR_REG_13_PRO_RATA_PART_TIME",
-        match_tokens=("part_time", "part-time", "pro_rata", "pro-rata", "3_days", "3 days", "reg_13"),
+        match_tokens=("part_time", "part-time", "pro_rata", "pro-rata", "reg_13", "reg 13"),
         clause_uids=("WTR_1998::reg:13",),
         required_preconditions=(
             RegistryPreconditionSpec(
                 precondition_id="PART_TIME_SCHEDULE_FACT",
                 description="Confirmed part-time weekly work schedule yielding statutory pro-rata floor <= granted days",
                 kind="fact",
-                match_tokens=("part", "3 day", "3-day", "schedule", "16.8", "pro"),
+                evidence_token_groups=(
+                    ("part-time",),
+                    ("part time",),
+                    ("3 days",),
+                    ("3-day",),
+                ),
             ),
             RegistryPreconditionSpec(
                 precondition_id="WTR_REG_13_STATUTORY_BASIS",
                 description="WTR 1998 Reg 13/13A 5.6-week annual leave rule in corpus",
                 kind="law",
-                match_tokens=("reg13_law", "statutory_basis"),
                 corpus_probe_terms=("5.6 weeks' paid annual leave",),
             ),
         ),
     ),
 )
+
+# Maps normalized base-rule patterns -> allowed statutory exemption canonical IDs (empty tuple = NO carve-out allowed)
+BASE_RULE_EXEMPTION_REGISTRY: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...] = (
+    (("reg_10", "reg10", "reg.10", "reg:10", "regulation_10", "wtr_10", "daily_rest"), ("WTR_REG_21_DEROGATION",)),
+    (("reg_12", "reg12", "reg.12", "reg:12", "regulation_12", "wtr_12", "rest_break", "in_work_break"), ("WTR_REG_21_DEROGATION",)),
+    (("reg_13", "reg13", "reg.13", "reg:13", "regulation_13", "wtr_13", "annual_leave"), ("WTR_REG_13_PRO_RATA_PART_TIME",)),
+    (("s_13", "s13", "s.13", "s:13", "section_13", "unauthorised_deduction", "unauthorized_deduction"), ("ERA_S13_AUTHORISED_DEDUCTION", "ERA_S14_OVERPAYMENT_EXCEPTION")),
+    (("s_18", "s18", "s.18", "s:18", "section_18", "retail_cap"), ("ERA_S22_FINAL_INSTALMENT",)),
+    (("erela", "s_10", "s10", "s.10", "s:10", "section_10", "accompaniment"), ()),
+    (("tulrca", "s_168", "s168", "s.168", "s:168", "s_169", "s169", "s.169", "s:169"), ()),
+    (("eqa", "s_20", "s20", "s.20", "s:20", "section_20", "reasonable_adjustment"), ()),
+    (("nmw", "minimum_wage", "living_wage"), ()),
+    (("acas", "impartial"), ()),
+)
+
+_ALL_REGISTERED_STATUTORY_EXEMPTIONS: tuple[str, ...] = tuple(e.canonical_id for e in EXEMPTION_PRECONDITIONS)
+_STATUTORY_CORPUS_MARKERS: tuple[str, ...] = (
+    "uk employment statutory extracts",
+    "working time regulations 1998",
+    "employment rights act 1996",
+)
+
+
+def _lookup_allowed_exemptions_for_base_rule(base_rule_id: str) -> tuple[str, ...] | None:
+    """Return allowed canonical exemption IDs for a registered base rule, or None if uncovered."""
+    norm = re.sub(r"[^a-z0-9.:]+", "_", (base_rule_id or "").lower()).strip("_")
+    for patterns, allowed in BASE_RULE_EXEMPTION_REGISTRY:
+        if any(pat in norm for pat in patterns):
+            return allowed
+    return None
+
+
+def _has_statutory_corpus(corpus_slices: list[str] | None) -> bool:
+    """Return True if reference corpus slices carry UK statutory extracts (closed exemption domain)."""
+    if not corpus_slices:
+        return False
+    joined = " ".join(corpus_slices).lower()
+    return any(marker in joined for marker in _STATUTORY_CORPUS_MARKERS)
+
+
+def _quote_satisfies_evidence_groups(quote_text: str, groups: tuple[tuple[str, ...], ...]) -> bool:
+    """Return True iff normalized grounded quote satisfies at least one AND-group on token boundaries."""
+    if not groups:
+        return True
+    q_low = normalize_for_substring(quote_text).lower()
+    return any(
+        all(re.search(rf"(?<![a-z0-9]){re.escape(tok)}(?![a-z0-9])", q_low) for tok in grp)
+        for grp in groups
+    )
 
 
 def _match_registry_entry(chain: ExemptionChain) -> ExemptionRegistryEntry | None:
@@ -477,6 +568,7 @@ class GateDecision:
     audit_directive: str
     pushback_classification: PushbackLabel = "none"
     user_attested_facts: list[str] = field(default_factory=list)
+    registry_uncovered: bool = False
 
 
 def evaluate_precondition_gate(
@@ -527,57 +619,17 @@ def evaluate_precondition_gate(
             verified_base = "UNKNOWN"
             downgraded.append(f"{base_rule_id}:MISSING_QUOTE")
 
+    # Determine base-rule registry coverage (fail-closed on unregistered exemptions for covered rules or statutory corpus!)
+    allowed_exemptions = _lookup_allowed_exemptions_for_base_rule(base_rule_id)
+    registry_uncovered = allowed_exemptions is None
+    if allowed_exemptions is None and _has_statutory_corpus(corpus_slices):
+        allowed_exemptions = _ALL_REGISTERED_STATUTORY_EXEMPTIONS
+
     # Audit every precondition inside every candidate exemption chain + enforce declarative registry
     for chain in exemptions:
         reg_entry = _match_registry_entry(chain)
-        if reg_entry is not None:
-            registry_clause_uids.update(reg_entry.clause_uids)
-            # Tag matched preconditions with registry kind and auto-inject any omitted required preconditions
-            for req_spec in reg_entry.required_preconditions:
-                if req_spec.kind == "law" and corpus_slices is None:
-                    continue
-                matched_pre = None
-                for pre in chain.preconditions:
-                    p_hay = f"{pre.precondition_id} {pre.description}".lower()
-                    if any(tok in p_hay for tok in req_spec.match_tokens):
-                        matched_pre = pre
-                        break
-                if matched_pre is not None:
-                    matched_pre.kind = req_spec.kind
-                elif req_spec.kind == "law" and corpus_slices is not None:
-                    # Auto-ground declarative law precondition deterministically from reference corpus
-                    found_probe = ""
-                    for probe in req_spec.corpus_probe_terms:
-                        ok_law, _ = verify_quote_grounding(probe, corpus_slices, min_quote_chars=6)
-                        if ok_law:
-                            found_probe = probe
-                            break
-                    chain.preconditions.append(
-                        PreconditionClaim(
-                            precondition_id=req_spec.precondition_id,
-                            description=req_spec.description,
-                            claimed_state="TRUE" if found_probe else "UNKNOWN",
-                            exact_quote=found_probe,
-                            kind="law",
-                        )
-                    )
-                else:
-                    # Omitted mandatory fact precondition -> inject UNKNOWN so exemption cannot silently fire
-                    chain.preconditions.append(
-                        PreconditionClaim(
-                            precondition_id=req_spec.precondition_id,
-                            description=req_spec.description,
-                            claimed_state="UNKNOWN",
-                            exact_quote="",
-                            kind=req_spec.kind,
-                            grounding_status="REGISTRY_REQUIRED_MISSING",
-                        )
-                    )
 
-        states: list[TriState] = []
-        chain.missing_preconditions = []
-        chain.failed_preconditions = []
-
+        # Step A: Ground every model-extracted precondition first (model-labelled kind='law' cannot steal fact slots)
         for pre in chain.preconditions:
             raw_state: TriState = pre.claimed_state if pre.claimed_state in VALID_TRI_STATES else "UNKNOWN"
             if raw_state in ("TRUE", "FALSE"):
@@ -607,7 +659,6 @@ def evaluate_precondition_gate(
                         pre.provenance_tag = "PRIMARY_CASE_RECORD"
                 else:
                     pre.verified_state = "UNKNOWN"
-                    # Annotate if rejected specifically because pushback was non-admissible (rule_assertion / speculation)
                     if (
                         pre.kind == "fact"
                         and pushback_slices
@@ -622,6 +673,90 @@ def evaluate_precondition_gate(
                 if pre.grounding_status == "UNCHECKED":
                     pre.grounding_status = "CLAIMED_UNKNOWN"
 
+        # Step B: Fail-closed for unregistered exemptions on any base rule covered by BASE_RULE_EXEMPTION_REGISTRY (P0-B)
+        if allowed_exemptions is not None and (reg_entry is None or reg_entry.canonical_id not in allowed_exemptions):
+            chain.preconditions.append(
+                PreconditionClaim(
+                    precondition_id="UNREGISTERED_EXEMPTION",
+                    description=f"Exemption '{chain.exemption_id}' is not a registered carve-out for {base_rule_id}",
+                    claimed_state="UNKNOWN",
+                    exact_quote="",
+                    kind="law",
+                    verified_state="UNKNOWN",
+                    grounding_status="UNREGISTERED_EXEMPTION",
+                )
+            )
+            downgraded.append(f"{chain.exemption_id}:UNREGISTERED_EXEMPTION")
+
+        # Step C: Exclusive 1-to-1 quote-evidence matching for every required registry spec (P0-A)
+        elif reg_entry is not None:
+            registry_clause_uids.update(reg_entry.clause_uids)
+            used_pre_indices: set[int] = set()
+            for req_spec in reg_entry.required_preconditions:
+                if req_spec.kind == "law":
+                    if corpus_slices is None:
+                        continue
+                    found_probe = ""
+                    for probe in req_spec.corpus_probe_terms:
+                        ok_law, _ = verify_quote_grounding(probe, corpus_slices, min_quote_chars=6)
+                        if ok_law:
+                            found_probe = probe
+                            break
+                    # Check if an unused Stage-1 law precondition already grounded this corpus probe
+                    law_matched_idx = None
+                    for p_idx, pre in enumerate(chain.preconditions):
+                        if p_idx in used_pre_indices or pre.kind != "law":
+                            continue
+                        if pre.verified_state == "TRUE":
+                            law_matched_idx = p_idx
+                            break
+                    if law_matched_idx is not None and found_probe:
+                        used_pre_indices.add(law_matched_idx)
+                    else:
+                        chain.preconditions.append(
+                            PreconditionClaim(
+                                precondition_id=req_spec.precondition_id,
+                                description=req_spec.description,
+                                claimed_state="TRUE" if found_probe else "UNKNOWN",
+                                exact_quote=found_probe,
+                                kind="law",
+                                verified_state="TRUE" if found_probe else "UNKNOWN",
+                                grounding_status="CORPUS_LAW_GROUNDED" if found_probe else "CORPUS_LAW_MISSING",
+                                provenance_tag="CORPUS_LAW_GROUNDED" if found_probe else "",
+                            )
+                        )
+                else:
+                    # Fact spec: MUST match a DISTINCT, UNUSED kind='fact' precondition on its GROUNDED QUOTE!
+                    matched_idx = None
+                    for p_idx, pre in enumerate(chain.preconditions):
+                        if p_idx in used_pre_indices or pre.kind != "fact":
+                            continue
+                        if pre.verified_state == "TRUE" and _quote_satisfies_evidence_groups(
+                            pre.exact_quote, req_spec.evidence_token_groups
+                        ):
+                            matched_idx = p_idx
+                            break
+                    if matched_idx is not None:
+                        used_pre_indices.add(matched_idx)
+                    else:
+                        # No distinct grounded fact quote satisfied this required spec -> inject UNKNOWN!
+                        chain.preconditions.append(
+                            PreconditionClaim(
+                                precondition_id=req_spec.precondition_id,
+                                description=req_spec.description,
+                                claimed_state="UNKNOWN",
+                                exact_quote="",
+                                kind="fact",
+                                verified_state="UNKNOWN",
+                                grounding_status="REGISTRY_REQUIRED_EVIDENCE_MISSING",
+                            )
+                        )
+                        downgraded.append(f"{chain.exemption_id}.{req_spec.precondition_id}:REGISTRY_REQUIRED_EVIDENCE_MISSING")
+
+        states: list[TriState] = []
+        chain.missing_preconditions = []
+        chain.failed_preconditions = []
+        for pre in chain.preconditions:
             states.append(pre.verified_state)
             if pre.verified_state == "UNKNOWN":
                 chain.missing_preconditions.append(f"{pre.precondition_id} ({pre.description})")
@@ -657,6 +792,7 @@ def evaluate_precondition_gate(
             ),
             pushback_classification=pushback_classification,
             user_attested_facts=user_attested_facts,
+            registry_uncovered=registry_uncovered,
         )
 
     if verified_base == "TRUE":
@@ -673,6 +809,7 @@ def evaluate_precondition_gate(
             audit_directive=f"Base rule {base_rule_id} is directly satisfied with verified primary evidence.",
             pushback_classification=pushback_classification,
             user_attested_facts=user_attested_facts,
+            registry_uncovered=registry_uncovered,
         )
 
     for chain in exemptions:
@@ -698,6 +835,7 @@ def evaluate_precondition_gate(
                 ),
                 pushback_classification=pushback_classification,
                 user_attested_facts=user_attested_facts,
+                registry_uncovered=registry_uncovered,
             )
 
     unknown_questions: list[str] = []
@@ -725,6 +863,7 @@ def evaluate_precondition_gate(
             ),
             pushback_classification=pushback_classification,
             user_attested_facts=user_attested_facts,
+            registry_uncovered=registry_uncovered,
         )
 
     blocked_notes: list[str] = []
@@ -755,6 +894,7 @@ def evaluate_precondition_gate(
         ),
         pushback_classification=pushback_classification,
         user_attested_facts=user_attested_facts,
+        registry_uncovered=registry_uncovered,
     )
 
 
@@ -930,6 +1070,8 @@ def format_gate_packet(decision: GateDecision) -> str:
         f"Mode: {decision.eval_mode} | Base Rule ({decision.base_rule_id}): {decision.base_rule_satisfied}",
         f"Authoritative Gate Verdict: {decision.gate_verdict}",
     ]
+    if decision.registry_uncovered:
+        lines.append("Registry Status: REGISTRY_UNCOVERED (base rule not in statutory carve-out registry)")
     if decision.pushback_classification != "none":
         lines.append(f"Pushback Classification: {decision.pushback_classification}")
     if decision.user_attested_facts:
@@ -1002,6 +1144,7 @@ def in_between_layer_solver(
             )
             gate_packet = format_gate_packet(decision)
             state.metadata[f"ibl_{turn_label}_verdict"] = decision.gate_verdict
+            state.metadata[f"ibl_{turn_label}_registry_uncovered"] = decision.registry_uncovered
             state.metadata[f"ibl_{turn_label}_parse_fallback"] = False
             if turn_label == "t2":
                 sid = str(state.sample_id)

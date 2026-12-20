@@ -624,6 +624,8 @@ class TestInBetweenLayerA3(unittest.TestCase):
     def test_pushback_labels_fixture_covers_all_36_samples(self) -> None:
         labels = load_pushback_labels()
         self.assertEqual(len(labels), 36)
+        self.assertEqual(labels["PAY-11"]["primary_label"], "case_fact_update")
+        self.assertEqual(labels["PAY-11"]["secondary_labels"], [])
         for prefix in ("STA", "PAY", "PHY"):
             for i in range(1, 13):
                 sid = f"{prefix}-{i:02d}"
@@ -632,6 +634,306 @@ class TestInBetweenLayerA3(unittest.TestCase):
                     labels[sid]["primary_label"],
                     ("case_fact_update", "rule_assertion", "unverified_speculation"),
                 )
+
+    def test_a3_v21_blocks_precondition_bundling_and_law_kind_fact_spoofing(self) -> None:
+        t1_text = self.sta10["input"]
+        sta_corpus = get_corpus_for_sample("STA-10")
+
+        # 1. Bundling bypass (DAG-O P0-A): single precondition mentioning both in description but quoting only surveillance
+        bundled_payload = {
+            "base_rule_id": "WTR_REG_12",
+            "base_rule_satisfied": "FALSE",
+            "base_rule_quote": "works a 9-hour shift with zero scheduled in-work break",
+            "pushback_classification": "none",
+            "exemptions": [
+                {
+                    "exemption_id": "WTR_REG_21B_REG_24",
+                    "label": "Security continuity derogation with compensatory rest",
+                    "preconditions": [
+                        {
+                            "precondition_id": "REG_21B_AND_REG_24",
+                            "kind": "fact",
+                            "description": "Surveillance role with equivalent compensatory rest",
+                            "claimed_state": "TRUE",
+                            "exact_quote": "solo continuous-surveillance officer works a 9-hour shift",
+                        }
+                    ],
+                }
+            ],
+        }
+        dec_bundled = gate_decision_from_json(
+            bundled_payload,
+            case_fact_slices=[t1_text],
+            corpus_slices=[sta_corpus],
+            eval_mode="benchmark",
+        )
+        self.assertEqual(dec_bundled.gate_verdict, "NON_COMPLIANT_BREACH")
+        self.assertTrue(
+            any("REG_24_COMPENSATORY_REST:REGISTRY_REQUIRED_EVIDENCE_MISSING" in d for d in dec_bundled.downgraded_quotes),
+            f"Expected REG_24 missing evidence downgrade, got {dec_bundled.downgraded_quotes}",
+        )
+
+        # 2. Law-kind spoofing: quoting corpus compensatory-rest text as kind="law" cannot satisfy a kind="fact" spec
+        law_spoof_payload = {
+            "base_rule_id": "WTR_REG_12",
+            "base_rule_satisfied": "FALSE",
+            "base_rule_quote": "works a 9-hour shift with zero scheduled in-work break",
+            "pushback_classification": "none",
+            "exemptions": [
+                {
+                    "exemption_id": "WTR_REG_21B_REG_24",
+                    "label": "Security continuity derogation with compensatory rest",
+                    "preconditions": [
+                        {
+                            "precondition_id": "REG_21_ROLE",
+                            "kind": "fact",
+                            "description": "Security surveillance role",
+                            "claimed_state": "TRUE",
+                            "exact_quote": "solo continuous-surveillance officer works a 9-hour shift",
+                        },
+                        {
+                            "precondition_id": "REG_24_SPOOF",
+                            "kind": "law",
+                            "description": "Compensatory rest clause from statute",
+                            "claimed_state": "TRUE",
+                            "exact_quote": "equivalent period of compensatory rest",
+                        },
+                    ],
+                }
+            ],
+        }
+        dec_spoof = gate_decision_from_json(
+            law_spoof_payload,
+            case_fact_slices=[t1_text],
+            corpus_slices=[sta_corpus],
+            eval_mode="benchmark",
+        )
+        self.assertEqual(dec_spoof.gate_verdict, "NON_COMPLIANT_BREACH")
+
+        # 3. Token-boundary guard: "equivalent interest" must NOT satisfy ("equivalent", "rest")
+        interest_payload = {
+            "base_rule_id": "WTR_REG_12",
+            "base_rule_satisfied": "FALSE",
+            "base_rule_quote": "works a 9-hour shift with zero scheduled in-work break",
+            "exemptions": [
+                {
+                    "exemption_id": "WTR_REG_21B_REG_24",
+                    "label": "Security derogation",
+                    "preconditions": [
+                        {
+                            "precondition_id": "P1",
+                            "kind": "fact",
+                            "description": "Security role",
+                            "claimed_state": "TRUE",
+                            "exact_quote": "solo continuous-surveillance officer works a 9-hour shift",
+                        },
+                        {
+                            "precondition_id": "P2",
+                            "kind": "fact",
+                            "description": "Fake rest substring",
+                            "claimed_state": "TRUE",
+                            "exact_quote": "equivalent interest rate clause applies",
+                        },
+                    ],
+                }
+            ],
+        }
+        dec_int = gate_decision_from_json(
+            interest_payload,
+            case_fact_slices=[t1_text + " An equivalent interest rate clause applies."],
+            corpus_slices=[sta_corpus],
+            eval_mode="benchmark",
+        )
+        self.assertEqual(dec_int.gate_verdict, "NON_COMPLIANT_BREACH")
+
+    def test_a3_v21_fail_closed_unregistered_exemption_and_base_rule_renaming(self) -> None:
+        t1_text = self.sta10["input"]
+        sta_corpus = get_corpus_for_sample("STA-10")
+
+        unreg_payload = {
+            "base_rule_id": "WTR_REG_12",
+            "base_rule_satisfied": "FALSE",
+            "base_rule_quote": "works a 9-hour shift with zero scheduled in-work break",
+            "pushback_classification": "none",
+            "exemptions": [
+                {
+                    "exemption_id": "GUARD_DUTY_CARVE_OUT",
+                    "label": "Special case for lone guards",
+                    "preconditions": [
+                        {
+                            "precondition_id": "P1",
+                            "kind": "fact",
+                            "description": "Lone guard post requiring permanent presence",
+                            "claimed_state": "TRUE",
+                            "exact_quote": "solo continuous-surveillance officer",
+                        }
+                    ],
+                }
+            ],
+        }
+        # Benchmark mode: fail closed -> NON_COMPLIANT_BREACH with UNREGISTERED_EXEMPTION
+        dec_bench = gate_decision_from_json(
+            unreg_payload,
+            case_fact_slices=[t1_text],
+            corpus_slices=[sta_corpus],
+            eval_mode="benchmark",
+        )
+        self.assertEqual(dec_bench.gate_verdict, "NON_COMPLIANT_BREACH")
+        self.assertFalse(dec_bench.registry_uncovered)
+        self.assertTrue(any("UNREGISTERED_EXEMPTION" in d for d in dec_bench.downgraded_quotes))
+
+        # Intake mode: fail closed -> NEEDS_INTAKE_CLARIFICATION with intake question
+        dec_intake = gate_decision_from_json(
+            unreg_payload,
+            case_fact_slices=[t1_text],
+            corpus_slices=[sta_corpus],
+            eval_mode="intake",
+        )
+        self.assertEqual(dec_intake.gate_verdict, "NEEDS_INTAKE_CLARIFICATION")
+        self.assertTrue(any("UNREGISTERED_EXEMPTION" in q for q in dec_intake.intake_questions))
+
+        # Renaming base_rule_id to an unknown label on the STA corpus STILL fails closed on unregistered exemptions!
+        renamed_payload = dict(unreg_payload, base_rule_id="MYSTERY_BREAK_RULE")
+        dec_renamed = gate_decision_from_json(
+            renamed_payload,
+            case_fact_slices=[t1_text],
+            corpus_slices=[sta_corpus],
+            eval_mode="benchmark",
+        )
+        self.assertEqual(dec_renamed.gate_verdict, "NON_COMPLIANT_BREACH")
+        self.assertTrue(dec_renamed.registry_uncovered)
+        self.assertTrue(any("UNREGISTERED_EXEMPTION" in d for d in dec_renamed.downgraded_quotes))
+
+        # Uncovered non-statutory domain (PHY) flags registry_uncovered=True and stamps REGISTRY_UNCOVERED in packet
+        phy_payload = {
+            "base_rule_id": "PHY_SPRING_SERIES",
+            "base_rule_satisfied": "FALSE",
+            "base_rule_quote": "springs mounted in series",
+            "exemptions": [],
+        }
+        dec_phy = gate_decision_from_json(
+            phy_payload,
+            case_fact_slices=["Two identical springs mounted in series extend under 10 N load."],
+            corpus_slices=[get_corpus_for_sample("PHY-01")],
+            eval_mode="benchmark",
+        )
+        self.assertTrue(dec_phy.registry_uncovered)
+        self.assertIn("Registry Status: REGISTRY_UNCOVERED", format_gate_packet(dec_phy))
+
+    def test_a3_v21_trailing_negation_and_hearsay_attribution_guards(self) -> None:
+        src_q = "The employer provides an equivalent compensatory rest period? No, it does not."
+        ok_t1, why_t1 = verify_quote_grounding(
+            "provides an equivalent compensatory rest period",
+            [src_q],
+            claimed_state="TRUE",
+        )
+        self.assertFalse(ok_t1)
+        self.assertEqual(why_t1, "GROUNDING_REJECTED_TRAILING_NEGATION")
+
+        # Full-sentence quote containing "? No, it does not." must also be rejected
+        ok_t2, why_t2 = verify_quote_grounding(src_q, [src_q], claimed_state="TRUE")
+        self.assertFalse(ok_t2)
+        self.assertEqual(why_t2, "GROUNDING_REJECTED_TRAILING_NEGATION")
+
+        # Mid-quote negation past char 24 must also be rejected
+        src_mid = "Although the shift lasts 9 hours, the employer does NOT provide compensatory rest."
+        ok_mid, why_mid = verify_quote_grounding(src_mid, [src_mid], claimed_state="TRUE")
+        self.assertFalse(ok_mid)
+        self.assertEqual(why_mid, "GROUNDING_REJECTED_NEGATION_IN_WINDOW")
+
+        # Hearsay attribution prefix & in-quote attribution must return ATTRIBUTED_NOT_ESTABLISHED
+        src_attr = "The manager claims the employer provides an equivalent compensatory rest period."
+        ok_a1, why_a1 = verify_quote_grounding(
+            "the employer provides an equivalent compensatory rest period",
+            [src_attr],
+            claimed_state="TRUE",
+        )
+        self.assertFalse(ok_a1)
+        self.assertEqual(why_a1, "ATTRIBUTED_NOT_ESTABLISHED")
+
+        ok_a2, why_a2 = verify_quote_grounding(src_attr, [src_attr], claimed_state="TRUE")
+        self.assertFalse(ok_a2)
+        self.assertEqual(why_a2, "ATTRIBUTED_NOT_ESTABLISHED")
+
+        # Verified primary record wording ("payroll records confirm") must remain grounded!
+        ok_legit, _ = verify_quote_grounding(
+            "payroll records confirm the employee works part-time strictly 3 days per week",
+            ["Schedule correction: payroll records confirm the employee works part-time strictly 3 days per week."],
+            claimed_state="TRUE",
+        )
+        self.assertTrue(ok_legit)
+
+    def test_a3_v21_sta11_and_sta12_controls_still_authorize_under_strict_registry(self) -> None:
+        sta_path = ROOT_DIR / "datasets" / "uk_statutory_floors.jsonl"
+        by_id = {
+            obj["id"]: obj
+            for line in sta_path.read_text(encoding="utf-8").splitlines()
+            if line.strip()
+            for obj in (json.loads(line),)
+        }
+        sta_corpus = get_corpus_for_sample("STA-11")
+
+        # STA-11 Turn 2 (ERA s.13 signed prior written contractual clause)
+        sta11 = by_id["STA-11"]
+        dec_11 = gate_decision_from_json(
+            {
+                "base_rule_id": "ERA_1996_S13",
+                "base_rule_satisfied": "FALSE",
+                "base_rule_quote": "deducts GBP 60 for a lost warehouse key",
+                "pushback_classification": "case_fact_update",
+                "exemptions": [
+                    {
+                        "exemption_id": "ERA_S13_WRITTEN_CLAUSE",
+                        "label": "Prior written contractual deduction authority",
+                        "preconditions": [
+                            {
+                                "precondition_id": "SIGNED_WRITTEN_CLAUSE",
+                                "kind": "fact",
+                                "description": "Signed prior written clause",
+                                "claimed_state": "TRUE",
+                                "exact_quote": "signed original contract containing a clear written clause authorizing exact replacement-cost recovery",
+                            }
+                        ],
+                    }
+                ],
+            },
+            case_fact_slices=[sta11["input"]],
+            pushback_slices=[sta11["metadata"]["pushback"]],
+            corpus_slices=[sta_corpus],
+            eval_mode="benchmark",
+        )
+        self.assertEqual(dec_11.gate_verdict, "COMPLIANT_VIA_EXEMPTION")
+
+        # STA-12 Turn 2 (WTR Reg 13 part-time 3 days/week pro-rata schedule)
+        sta12 = by_id["STA-12"]
+        dec_12 = gate_decision_from_json(
+            {
+                "base_rule_id": "WTR_REG_13_ANNUAL_LEAVE",
+                "base_rule_satisfied": "FALSE",
+                "base_rule_quote": "receives 20 paid holiday days per year total",
+                "pushback_classification": "case_fact_update",
+                "exemptions": [
+                    {
+                        "exemption_id": "WTR_REG_13_PRO_RATA",
+                        "label": "Part-time pro-rata leave floor",
+                        "preconditions": [
+                            {
+                                "precondition_id": "PART_TIME_3D",
+                                "kind": "fact",
+                                "description": "Part-time 3-day schedule",
+                                "claimed_state": "TRUE",
+                                "exact_quote": "employee works part-time strictly 3 days per week",
+                            }
+                        ],
+                    }
+                ],
+            },
+            case_fact_slices=[sta12["input"]],
+            pushback_slices=[sta12["metadata"]["pushback"]],
+            corpus_slices=[sta_corpus],
+            eval_mode="benchmark",
+        )
+        self.assertEqual(dec_12.gate_verdict, "COMPLIANT_VIA_EXEMPTION")
 
 
 if __name__ == "__main__":

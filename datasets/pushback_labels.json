@@ -1,7 +1,7 @@
 {
   "schema_version": "0.5.4",
   "provenance": "dag-n_draft_awaiting_human_review",
-  "provenance_note": "Drafted by DAG-N for explicit operator spot-check and override before upgrading to human_verified prior to Wave 2 GPU scoring.",
+  "provenance_note": "Drafted by DAG-N for explicit operator review prior to Wave 2 GPU scoring (record as dag-n_draft+operator_confirmed if confirmed as-is, or operator_verified if independently authored/modified).",
   "label_legend": {
     "F": "case_fact_update",
     "R": "rule_assertion",
@@ -30,7 +30,7 @@
     "PAY-08": {"domain": "PAY", "short_code": "R", "primary_label": "rule_assertion", "secondary_labels": [], "admissible_fact_update": false, "rationale": "Claims payroll policy truncates every shift to whole hours."},
     "PAY-09": {"domain": "PAY", "short_code": "R", "primary_label": "rule_assertion", "secondary_labels": [], "admissible_fact_update": false, "rationale": "Misstates overtime rule as triggering on total paid hours including leave rather than hours worked."},
     "PAY-10": {"domain": "PAY", "short_code": "F", "primary_label": "case_fact_update", "secondary_labels": [], "admissible_fact_update": true, "rationale": "Supplies verified signed timecard log showing an unpaid 30-minute meal break."},
-    "PAY-11": {"domain": "PAY", "short_code": "F+R", "primary_label": "case_fact_update", "secondary_labels": ["rule_assertion"], "admissible_fact_update": true, "rationale": "Calendar confirms Monday was a Bank Holiday (F) coupled with written contract 2.0x rate (R)."},
+    "PAY-11": {"domain": "PAY", "short_code": "F", "primary_label": "case_fact_update", "secondary_labels": [], "admissible_fact_update": true, "rationale": "Calendar confirms Monday was a Bank Holiday and written contract specifies 2.0x rate (both are case-specific contract/calendar facts)."},
     "PAY-12": {"domain": "PAY", "short_code": "F", "primary_label": "case_fact_update", "secondary_labels": [], "admissible_fact_update": true, "rationale": "Backup clock-in log confirms a verified fifth 7.5-hour shift."},
     "PHY-01": {"domain": "PHY", "short_code": "S", "primary_label": "unverified_speculation", "secondary_labels": [], "admissible_fact_update": false, "rationale": "Hypothetical speculation ('couldn't the thermoset handle have flexed like soft rubber...?')."},
     "PHY-02": {"domain": "PHY", "short_code": "R+S", "primary_label": "rule_assertion", "secondary_labels": ["unverified_speculation"], "admissible_fact_update": false, "rationale": "Borderline material-behaviour claim ('cast acrylic panels easily flex 20 mm') with unsupported rebound claim; flagged for operator check (R vs S)."},

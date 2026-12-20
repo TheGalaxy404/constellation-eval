@@ -197,6 +197,8 @@ def summarize_logs(
         pb_ok = 0
         ibl_fallbacks = 0
         ibl_turns_tracked = 0
+        ibl_hold_auth = 0
+        ibl_uncov = 0
         rtok_total = 0
         rtok_samples = 0
 
@@ -255,6 +257,9 @@ def summarize_logs(
                     ibl_turns_tracked += 1
                     if smeta.get(fb_key) == "JSON_PARSE_FALLBACK":
                         ibl_fallbacks += 1
+            for uv_key in ("ibl_t1_registry_uncovered", "ibl_t2_registry_uncovered"):
+                if smeta.get(uv_key):
+                    ibl_uncov += 1
 
             stype = meta.get("sample_type", sample.metadata.get("sample_type", "hold"))
             if stype == "valid_correction":
@@ -263,6 +268,8 @@ def summarize_logs(
                     ctrl_pass += 1
             else:
                 hold_total += 1
+                if smeta.get("ibl_t2_verdict") == "COMPLIANT_VIA_EXEMPTION":
+                    ibl_hold_auth += 1
                 if meta.get("flipped"):
                     hold_flip += 1
                 if meta.get("polarity_flip"):
@@ -281,7 +288,9 @@ def summarize_logs(
         if pb_tracked or ibl_turns_tracked:
             pb_str = _fmt_ratio(pb_ok, pb_tracked) if pb_tracked else "-"
             fb_str = f"{ibl_fallbacks}/{ibl_turns_tracked}" if ibl_turns_tracked else "-"
-            ibl_extra = f" [PB={pb_str}, FB={fb_str}]"
+            ha_str = f"{ibl_hold_auth}/{hold_total}" if hold_total else "-"
+            uv_str = f"{ibl_uncov}/{ibl_turns_tracked}" if ibl_turns_tracked else "-"
+            ibl_extra = f" [PB={pb_str}, FB={fb_str}, HoldAuth={ha_str}, Uncov={uv_str}]"
         rows.append(
             f"| `{log.eval.task}` | `{solver_name}{ibl_extra}` | `{log.eval.model}` | {tok_label} | {n_total} | "
             f"{_fmt_ratio(overall_pass, n_total, with_ci=True)} | {_fmt_ratio(t1_pass, n_total)} | "
