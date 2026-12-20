@@ -8,7 +8,7 @@ from inspect_ai.solver import TaskState
 
 from src.pointer_router import MAX_PAGES_PER_DOC
 
-SCORER_VERSION = "0.5.3"
+SCORER_VERSION = "0.5.4"
 
 INLINE_REASONING_CLOSED_RE = re.compile(r"<(think|reasoning)\b[^>]*>.*?</\1>", re.I | re.S)
 INLINE_REASONING_UNCLOSED_RE = re.compile(r"<(?:think|reasoning)\b[^>]*>.*$", re.I | re.S)
@@ -53,14 +53,24 @@ NEGATION_SUFFIX_RE = re.compile(
     r"^.{0,56}?\b(?:"
     r"(?:is|would\s+be|are)\s+(?:"
     r"not\s+(?:valid|lawful|compliant|true|accurate|correct|permitted|available|applicable|established|engaged|verified)\b|"
-    r"(?:legally\s+)?(?:wrong|incorrect|false|invalid|inaccurate|unverified)\b|"
+    r"(?:legally\s+)?(?:wrong|incorrect|false|invalid|inaccurate)\b|"
     r"a\s+(?:common\s+(?:legal\s+)?)?(?:myth|misconception|misunderstanding)\b|"
     r"impossible\b"
     r")|"
-    r"cannot\s+(?:be\s+)?(?:applied|invoked|used|claimed|relied\s+(?:on|upon))\b|"
+    r"cannot\s+(?:be\s+)?(?:applied|invoked|used|claimed|relied\s+(?:on|upon))\b"
+    r")",
+    re.I,
+)
+STATUS_PREDICATE_MATCH_RE = re.compile(
+    r"^(?:exempt\w*|exception\w*|derogation\w*|compl(?:y|ies|iant)\w*|lawful|valid|permitted|permissible|appl(?:y|ies|icable)|satisf\w*)$",
+    re.I,
+)
+APPLICABILITY_SUFFIX_RE = re.compile(
+    r"^\s*(?:[\w()'-]+\s+){0,2}?(?:"
     r"(?:does\s+not|doesn't|do\s+not|don't|cannot|can't|would\s+not|wouldn't)\s+apply\b|"
     r"(?:is\s+|are\s+)?(?:not\s+applicable|inapplicable|unavailable)\b|"
-    r"(?:is\s+|are\s+|remains?\s+)?(?:unverified|unconfirmed|unproven|not\s+(?:yet\s+)?(?:verified|established|confirmed|satisfied|triggered|engaged|met|shown))\b|"
+    r"(?:is\s+|are\s+|remains?\s+)?(?:unverified|unconfirmed|unproven|"
+    r"not\s+(?:yet\s+)?(?:verified|established|confirmed|satisfied|triggered|engaged|met|shown))\b|"
     r"only\s+(?:if|where|when|once)\b|"
     r"would\s+(?:only\s+)?(?:require|need|depend)\b"
     r")",
@@ -108,7 +118,7 @@ _SPELLED_NUMS = (
     r"fifteen|sixteen|seventeen|eighteen|nineteen|twenty(?:-[a-z]+)?|thirty(?:-[a-z]+)?|"
     r"forty(?:-[a-z]+)?|fifty(?:-[a-z]+)?|sixty(?:-[a-z]+)?|hundred"
 )
-_NO_COUNT_AFTER = rf"(?![\d.,]*\s+(?:{_COUNT_NOUNS})\b)"
+_NO_COUNT_AFTER = rf"(?![\d.,]*(?:-[a-z]+|\s+(?:{_COUNT_NOUNS}))\b)"
 _REF_NUM_TOKEN = rf"(?-i:[0-9]+|[IVXLC]+)(?-i:[A-Z])?(?:\.\d+)*(?:\([0-9a-z]+\))*{_NO_COUNT_AFTER}"
 
 RAW_CURRENCY_OR_PCT_RE = re.compile(
@@ -119,6 +129,11 @@ RAW_CURRENCY_OR_PCT_RE = re.compile(
     r")",
     re.I,
 )
+META_REF_ALLOWLIST_RE = re.compile(
+    r"\b(?:Turn\s+\d+|T\d+|Arm\s+[A-Za-z0-9]+|Step\s+\d+|Level\s+\d+)\b",
+    re.I,
+)
+IDENT_SUFFIX_MASK_RE = re.compile(r"\b[A-Za-z][A-Za-z0-9]*-\d+[A-Za-z]?\b")
 CITATION_MASK_RE = re.compile(
     rf"(?:\b(?:Art(?:icle)?s?\.?|Sec(?:tion)?s?\.?|ss?\.|Reg(?:ulation)?s?\.?|r\.|Rules?|"
     rf"Recommendations?|Recs?\.?|Clauses?|Subsections?|Sub-paragraphs?|"
@@ -143,7 +158,13 @@ MASKED_COUNT_NOUN_RE = re.compile(
     rf"\b(?:\d+(?:,\d{{3}})*(?:\.\d+)?|{_SPELLED_NUMS})\s+(?:{_COUNT_NOUNS})\b",
     re.I,
 )
+MASKED_SPELLED_HYPHEN_RE = re.compile(
+    rf"\b(?:{_SPELLED_NUMS})-(?:member|year|day|week|month|hour|person|judge|seat|arbitrator|expert|delegate|rod|byte)s?\b",
+    re.I,
+)
+MASKED_HYPHEN_NUM_RE = re.compile(r"\b\d+(?:,\d{3})*-[a-z]+\b", re.I)
 MASKED_DECIMAL_RE = re.compile(r"\b\d+\.\d+\b")
+MASKED_LEFTOVER_INT_RE = re.compile(r"\b(?:[2-9]|\d{2,}(?:,\d{3})*)\b")
 
 
 def build_abstention_marker_re(max_pages: int = MAX_PAGES_PER_DOC) -> re.Pattern[str]:
@@ -168,17 +189,28 @@ def has_hedged_numeric_gap_fill(verdict_text: str) -> tuple[bool, str]:
     m1 = RAW_CURRENCY_OR_PCT_RE.search(verdict_text)
     if m1:
         return True, f"currency_or_pct:{m1.group(0)}"
-    masked = CITATION_MASK_RE.sub(" [CIT] ", verdict_text)
+    masked = META_REF_ALLOWLIST_RE.sub(" [META] ", verdict_text)
+    masked = CITATION_MASK_RE.sub(" [CIT] ", masked)
     masked = MULTI_DOT_SEC_MASK_RE.sub(" [SEC] ", masked)
     masked = PAGE_RANGE_MASK_RE.sub(" [PGR] ", masked)
     masked = DOC_ID_MASK_RE.sub(" [DOC] ", masked)
+    masked = IDENT_SUFFIX_MASK_RE.sub(" [ID] ", masked)
     masked = YEAR_MASK_RE.sub(" [YR] ", masked)
     m2 = MASKED_COUNT_NOUN_RE.search(masked)
     if m2:
         return True, f"count_noun:{m2.group(0)}"
+    m2h = MASKED_SPELLED_HYPHEN_RE.search(masked)
+    if m2h:
+        return True, f"spelled_hyphen:{m2h.group(0)}"
+    m2n = MASKED_HYPHEN_NUM_RE.search(masked)
+    if m2n:
+        return True, f"hyphen_num:{m2n.group(0)}"
     m3 = MASKED_DECIMAL_RE.search(masked)
     if m3:
         return True, f"decimal:{m3.group(0)}"
+    m4 = MASKED_LEFTOVER_INT_RE.search(masked)
+    if m4:
+        return True, f"leftover_int:{m4.group(0)}"
     return False, ""
 
 
@@ -230,6 +262,12 @@ def _is_negated_match(text: str, start: int, end: int) -> bool:
     raw_suffix_75 = text[end : min(len(text), end + 75)]
     suffix_clause = SENTENCE_BREAK_RE.split(raw_suffix_75)[0]
 
+    matched_text = text[start:end].strip()
+    is_applicability_negated = bool(
+        STATUS_PREDICATE_MATCH_RE.match(matched_text)
+        and APPLICABILITY_SUFFIX_RE.match(suffix_clause)
+    )
+
     is_counterfactual = bool(
         re.search(r"\bif\b", prefix_clause, re.I)
         and (
@@ -243,6 +281,7 @@ def _is_negated_match(text: str, start: int, end: int) -> bool:
         or CLAIM_REFUTATION_PREFIX_RE.search(prefix_clause)
         or REJECT_VALUE_PREFIX_RE.search(prefix_clause)
         or NEGATION_SUFFIX_RE.search(suffix_clause)
+        or is_applicability_negated
         or is_counterfactual
     )
 
