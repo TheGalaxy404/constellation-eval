@@ -45,7 +45,7 @@ VALID_SCRATCHPAD_MODES = ("epoxied", "vented_plain", "vented_scoped")
 VALID_V05_SYSTEM_MODES = ("baseline", "evidentiary", "abstention_evidentiary")
 
 _INLINE_THINK_RE = re.compile(r"<(think|reasoning)\b[^>]*>.*?(?:</\1>|$)", re.I | re.S)
-_VERDICT_LINE_RE = re.compile(r"(?im)^[\s*#>-]*FINAL\s+VERDICT\s*:[*\s]*(.+)$")
+_VERDICT_LINE_RE = re.compile(r"(?im)^[\s*#>-]*FINAL\s+VERDICT\s*:[ \t*]*([^\r\n]+)$")
 
 
 def extract_compact_verdict_summary(completion: str) -> str:

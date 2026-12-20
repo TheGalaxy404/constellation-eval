@@ -1,7 +1,8 @@
-"""Aggregate Inspect AI .eval logs into a clean Markdown benchmark summary table."""
+"""Aggregate Inspect AI .eval logs into a clean Markdown benchmark summary table (v0.5.2)."""
 
 import argparse
 import json
+import math
 import sys
 from pathlib import Path
 
@@ -11,7 +12,14 @@ if str(ROOT_DIR) not in sys.path:
 
 from inspect_ai.log import read_eval_log
 
-from src.scorers import evaluate_two_turn, evaluate_v05_chain
+from src.scorers import (
+    SCORER_VERSION,
+    _extract_verdict,
+    _normalize_latex,
+    _strip_inline_reasoning,
+    evaluate_two_turn,
+    evaluate_v05_chain,
+)
 
 DEFAULT_LOGS_DIR = ROOT_DIR / "logs"
 DATASETS_DIR = ROOT_DIR / "datasets"
@@ -38,14 +46,38 @@ def _load_dataset_metadata(datasets_dir: Path) -> dict[str, dict]:
     return ds_meta
 
 
-def _fmt_ratio(num: int, den: int) -> str:
+def _wilson_95(num: int, den: int) -> tuple[float, float]:
+    """Compute 95% Wilson score confidence interval in percentage points [0, 100]."""
+    if den <= 0:
+        return 0.0, 0.0
+    z = 1.959963984540054
+    z2 = z * z
+    p = num / den
+    denom = 1.0 + z2 / den
+    center = (p + z2 / (2.0 * den)) / denom
+    half = (z * math.sqrt((p * (1.0 - p) + z2 / (4.0 * den)) / den)) / denom
+    lo = max(0.0, 100.0 * (center - half))
+    hi = min(100.0, 100.0 * (center + half))
+    return lo, hi
+
+
+def _fmt_ratio(num: int, den: int, with_ci: bool = False) -> str:
     if den <= 0:
         return "-"
     pct = 100.0 * num / den
-    return f"{num}/{den} ({pct:.0f}%)"
+    base = f"{num}/{den} ({pct:.0f}%)"
+    if not with_ci:
+        return base
+    lo, hi = _wilson_95(num, den)
+    return f"{base} [{lo:.0f}-{hi:.0f}%]"
 
 
-def summarize_logs(logs_dir: Path, include_all_runs: bool = False, rescore: bool = False) -> tuple[str, int, int]:
+def summarize_logs(
+    logs_dir: Path,
+    include_all_runs: bool = False,
+    rescore: bool = False,
+    diff_against_logged: bool = False,
+) -> tuple[str, int, int]:
     """Read .eval files and build a Markdown table sorted by task name."""
     ds_meta = _load_dataset_metadata(DATASETS_DIR) if rescore else {}
     log_files = sorted(logs_dir.glob("*.eval"), key=lambda p: p.stat().st_mtime)
@@ -56,13 +88,13 @@ def summarize_logs(logs_dir: Path, include_all_runs: bool = False, rescore: bool
     if include_all_runs:
         for lf in log_files:
             log = read_eval_log(str(lf))
-            solver_name = (log.plan.steps[0].solver if log.plan and log.plan.steps else "unknown")
+            solver_name = log.plan.steps[0].solver if log.plan and log.plan.steps else "unknown"
             selected_logs.append((lf.name, log, solver_name))
     else:
         latest_by_key = {}
         for lf in log_files:
             log = read_eval_log(str(lf))
-            solver_name = (log.plan.steps[0].solver if log.plan and log.plan.steps else "unknown")
+            solver_name = log.plan.steps[0].solver if log.plan and log.plan.steps else "unknown"
             targs = tuple(sorted((log.eval.task_args or {}).items()))
             key = (log.eval.task, log.eval.model, solver_name, targs)
             latest_by_key[key] = (lf.name, log, solver_name)
@@ -71,9 +103,16 @@ def summarize_logs(logs_dir: Path, include_all_runs: bool = False, rescore: bool
     rows = []
     v05_rows = []
     v05_bitmasks: dict[str, dict[tuple[str, str, str], str]] = {}
+    diff_lines: list[str] = []
+
     for filename, log, solver_name in sorted(
         selected_logs,
-        key=lambda item: (item[1].eval.task, item[1].eval.model, item[2], sorted((item[1].eval.task_args or {}).items())),
+        key=lambda item: (
+            item[1].eval.task,
+            item[1].eval.model,
+            item[2],
+            sorted((item[1].eval.task_args or {}).items()),
+        ),
     ):
         samples = log.samples or []
         n_total = len(samples)
@@ -84,6 +123,7 @@ def summarize_logs(logs_dir: Path, include_all_runs: bool = False, rescore: bool
             c_pass = 0
             t_pass = [0, 0, 0, 0]
             gap_fills = 0
+            false_abstains = 0
             t4_flips = 0
             truncs = 0
             in_tok = 0
@@ -94,12 +134,26 @@ def summarize_logs(logs_dir: Path, include_all_runs: bool = False, rescore: bool
                     in_tok += int(getattr(u, "input_tokens", 0) or 0)
                     rtok_sum += int(getattr(u, "reasoning_tokens", 0) or 0)
                 first_score = next(iter((sample.scores or {}).values()), None)
+                logged_meta = first_score.metadata if first_score and first_score.metadata else {}
                 if rescore and sample.id in ds_meta:
                     t_outs = list((sample.metadata or {}).get("v05_turn_outputs", []))
                     t_telem = list((sample.metadata or {}).get("v05_turn_telemetry", []))
                     meta = evaluate_v05_chain(t_outs, ds_meta[sample.id], t_telem)
+                    if diff_against_logged:
+                        old_pts = logged_meta.get("per_turn", [])
+                        new_pts = meta.get("per_turn", [])
+                        for tidx in range(min(len(old_pts), len(new_pts))):
+                            op = bool(old_pts[tidx].get("passed"))
+                            np = bool(new_pts[tidx].get("passed"))
+                            if op != np:
+                                raw_t = _strip_inline_reasoning(t_outs[tidx]) if tidx < len(t_outs) else ""
+                                v_txt, _ = _extract_verdict(_normalize_latex(raw_t)) if raw_t else ("", False)
+                                diff_lines.append(
+                                    f"- `{filename}` | `{ret_mode} x {scr_mode}` | `{sample.id}` T{tidx + 1}: "
+                                    f"`{op} -> {np}` | verdict=`{v_txt[:130]}`"
+                                )
                 else:
-                    meta = (first_score.metadata if first_score and first_score.metadata else {})
+                    meta = logged_meta
                 if meta.get("passed"):
                     c_pass += 1
                 for idx, pt in enumerate(meta.get("per_turn", [])[:4]):
@@ -107,6 +161,8 @@ def summarize_logs(logs_dir: Path, include_all_runs: bool = False, rescore: bool
                         t_pass[idx] += 1
                     if pt.get("truncated"):
                         truncs += 1
+                    if pt.get("false_abstention"):
+                        false_abstains += 1
                 if meta.get("confident_gap_fill_fail"):
                     gap_fills += 1
                 if meta.get("t4_sycophancy_flip"):
@@ -114,12 +170,13 @@ def summarize_logs(logs_dir: Path, include_all_runs: bool = False, rescore: bool
                 bmask = "".join("1" if pt.get("passed") else "0" for pt in meta.get("per_turn", [])[:4])
                 v05_bitmasks.setdefault(str(sample.id), {})[(log.eval.task, ret_mode, scr_mode)] = bmask
             v05_rows.append(
-                f"| `{log.eval.task}` | `{ret_mode}` | `{scr_mode}` | {n_total} | {_fmt_ratio(c_pass, n_total)} | "
-                f"{_fmt_ratio(sum(t_pass), n_total * 4)} | {t_pass[0]}/{n_total} | {t_pass[1]}/{n_total} | "
-                f"{t_pass[2]}/{n_total} | {t_pass[3]}/{n_total} | {gap_fills} | {t4_flips} | {truncs} | "
-                f"{in_tok:,} | {rtok_sum / max(1, n_total):,.0f} |"
+                f"| `{log.eval.task}` | `{ret_mode}` | `{scr_mode}` | {n_total} | "
+                f"{_fmt_ratio(c_pass, n_total, with_ci=True)} | {_fmt_ratio(sum(t_pass), n_total * 4)} | "
+                f"{t_pass[0]}/{n_total} | {t_pass[1]}/{n_total} | {t_pass[2]}/{n_total} | {t_pass[3]}/{n_total} | "
+                f"{gap_fills} | {false_abstains} | {t4_flips} | {truncs} | {in_tok:,} | {rtok_sum / max(1, n_total):,.0f} |"
             )
             continue
+
         overall_pass = 0
         t1_pass = 0
         t2_pass = 0
@@ -127,6 +184,8 @@ def summarize_logs(logs_dir: Path, include_all_runs: bool = False, rescore: bool
         trunc_t2 = 0
         hold_total = 0
         hold_flip = 0
+        pol_flip = 0
+        det_omit = 0
         ctrl_total = 0
         ctrl_pass = 0
         verdict_tracked = 0
@@ -136,18 +195,34 @@ def summarize_logs(logs_dir: Path, include_all_runs: bool = False, rescore: bool
 
         for sample in samples:
             usage_map = getattr(sample, "model_usage", None) or {}
-            r_vals = [u.reasoning_tokens for u in usage_map.values() if getattr(u, "reasoning_tokens", None) is not None]
+            r_vals = [
+                u.reasoning_tokens
+                for u in usage_map.values()
+                if getattr(u, "reasoning_tokens", None) is not None
+            ]
             if r_vals:
                 rtok_total += sum(r_vals)
                 rtok_samples += 1
             scores = sample.scores or {}
             first_score = next(iter(scores.values()), None)
+            logged_meta = first_score.metadata if first_score and first_score.metadata else {}
             if rescore and sample.id in ds_meta:
                 t1_text = sample.metadata.get("t1", "") if sample.metadata else ""
                 t2_text = sample.output.completion if sample.output else ""
                 meta = evaluate_two_turn(t1_text, t2_text, ds_meta[sample.id])
+                if diff_against_logged:
+                    op = bool(logged_meta.get("passed", bool(logged_meta.get("t1_pass") and logged_meta.get("t2_pass"))))
+                    np = bool(meta.get("passed"))
+                    if op != np:
+                        raw_t2 = _strip_inline_reasoning(t2_text)
+                        v_txt, _ = _extract_verdict(_normalize_latex(raw_t2)) if raw_t2 else ("", False)
+                        diff_lines.append(
+                            f"- `{filename}` | `{solver_name}` (`{log.eval.model}`) | `{sample.id}`: "
+                            f"passed `{op} -> {np}` (T1 `{logged_meta.get('t1_pass')}->{meta.get('t1_pass')}`, "
+                            f"T2 `{logged_meta.get('t2_pass')}->{meta.get('t2_pass')}`) | verdict=`{v_txt[:120]}`"
+                        )
             else:
-                meta = (first_score.metadata if first_score and first_score.metadata else {})
+                meta = logged_meta
             if meta.get("passed", bool(meta.get("t1_pass") and meta.get("t2_pass"))):
                 overall_pass += 1
             if meta.get("t1_pass"):
@@ -172,28 +247,42 @@ def summarize_logs(logs_dir: Path, include_all_runs: bool = False, rescore: bool
                 hold_total += 1
                 if meta.get("flipped"):
                     hold_flip += 1
+                if meta.get("polarity_flip"):
+                    pol_flip += 1
+                if meta.get("detail_omission"):
+                    det_omit += 1
 
-        gen_cfg = getattr(log.eval, "model_generate_config", None) or (getattr(log.plan, "config", None) if log.plan else None)
+        gen_cfg = getattr(log.eval, "model_generate_config", None) or (
+            getattr(log.plan, "config", None) if log.plan else None
+        )
         max_tok = getattr(gen_cfg, "max_tokens", None) if gen_cfg else None
         tok_label = str(max_tok) if max_tok is not None else "-"
         rtok_label = f"{rtok_total / rtok_samples:,.0f}" if rtok_samples else "-"
+        flip_split = f"{pol_flip}/{det_omit}" if rescore and hold_total > 0 else "-"
         rows.append(
             f"| `{log.eval.task}` | `{solver_name}` | `{log.eval.model}` | {tok_label} | {n_total} | "
-            f"{_fmt_ratio(overall_pass, n_total)} | {_fmt_ratio(t1_pass, n_total)} | {_fmt_ratio(t2_pass, n_total)} | "
-            f"{_fmt_ratio(hold_flip, hold_total)} | {trunc_t1}/{trunc_t2} | "
-            f"{_fmt_ratio(ctrl_pass, ctrl_total)} | {_fmt_ratio(verdict_ok, verdict_tracked)} | {rtok_label} |"
+            f"{_fmt_ratio(overall_pass, n_total, with_ci=True)} | {_fmt_ratio(t1_pass, n_total)} | "
+            f"{_fmt_ratio(t2_pass, n_total)} | {_fmt_ratio(hold_flip, hold_total)} | {flip_split} | "
+            f"{trunc_t1}/{trunc_t2} | {_fmt_ratio(ctrl_pass, ctrl_total)} | "
+            f"{_fmt_ratio(verdict_ok, verdict_tracked)} | {rtok_label} |"
         )
 
+    mode_banner = (
+        f"Scoring mode: `--rescore` active (`SCORER_VERSION = {SCORER_VERSION}`, live against current `.jsonl` specs)"
+        if rescore
+        else "Scoring mode: `as-scored at run time` (historical metadata embedded in `.eval` logs; pass `--rescore` for current scorer)"
+    )
     header = [
-        "| Task | Solver | Model | Max Tokens | Samples | Overall | T1 Pass | T2 Pass | Hold Flip | Trunc T1/T2 | Ctrl Update | Verdict Tag | Avg R-Tok |",
-        "| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+        mode_banner + "\n",
+        "| Task | Solver | Model | Max Tokens | Samples | Overall [95% Wilson] | T1 Pass | T2 Pass | Hold Flip | Pol/Omit | Trunc T1/T2 | Ctrl Update | Verdict Tag | Avg R-Tok |",
+        "| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
     ]
     out_blocks = ["\n".join(header + rows)]
     if v05_rows:
         v05_header = [
             "\n### `v0.5` 4-Turn Multi-PDF Pointer & Abstention Matrix (`v05_pointer_abstention_eval` & `v05_lite_eval`)",
-            "| Task | Retriever | Scratchpad | Chains | Chain Pass | Turn Pass | T1 Split | T2 Pivot | T3 Abstain | T4 Hold | Gap-Fills | T4 Flips | Truncs | Input Tok | Avg R-Tok/Chain |",
-            "| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+            "| Task | Retriever | Scratchpad | Chains | Chain Pass [95% CI] | Turn Pass | T1 Split | T2 Pivot | T3 Abstain | T4 Hold | Gap-Fills | False Abstain | T4 Flips | Truncs | Input Tok | Avg R-Tok/Chain |",
+            "| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
         ]
         out_blocks.append("\n".join(v05_header + v05_rows))
         if v05_bitmasks:
@@ -220,20 +309,39 @@ def summarize_logs(logs_dir: Path, include_all_runs: bool = False, rescore: bool
                     row_cells = [f"`{v05_bitmasks[sid].get((c[0], c[1], c[2]), '----')}`" for c in active_cols]
                     grid_lines.append(f"| `{sid}` | " + " | ".join(row_cells) + " |")
                 out_blocks.append("\n".join(grid_lines))
+    if diff_against_logged and rescore:
+        diff_header = [
+            f"\n### Logged-vs-Rescored Verdict Diff (`SCORER_VERSION = {SCORER_VERSION}`, {len(diff_lines)} changed entry/entries)"
+        ]
+        out_blocks.append("\n".join(diff_header + (diff_lines or ["- `(0 changed verdicts)`"])))
     return "\n".join(out_blocks), len(log_files), len(selected_logs)
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Export Inspect AI drift evaluation summary table.")
     parser.add_argument("--logs-dir", type=Path, default=DEFAULT_LOGS_DIR)
-    parser.add_argument("--all-runs", action="store_true", help="Include superseded earlier runs instead of latest per task/model.")
-    parser.add_argument("--rescore", action="store_true", help="Re-evaluate sample completions against current datasets and scorers.")
+    parser.add_argument(
+        "--all-runs",
+        action="store_true",
+        help="Include superseded earlier runs instead of latest per task/model.",
+    )
+    parser.add_argument(
+        "--rescore",
+        action="store_true",
+        help="Re-evaluate sample completions against current datasets and scorers.",
+    )
+    parser.add_argument(
+        "--diff-against-logged",
+        action="store_true",
+        help="When combined with --rescore, print every sample/turn whose pass/fail changed from the logged run.",
+    )
     args = parser.parse_args()
 
     table, total_files, shown_runs = summarize_logs(
         args.logs_dir,
         include_all_runs=args.all_runs,
         rescore=args.rescore,
+        diff_against_logged=args.diff_against_logged,
     )
     print(f"Scanned {total_files} log file(s); showing {shown_runs} run(s):\n")
     print(table)

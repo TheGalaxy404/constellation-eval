@@ -148,17 +148,20 @@ class PointerIndexCache:
         avg_dl = max(1.0, sum(dls) / max(1, n_docs))
         k1 = 1.5
         b = 0.75
+        idfs: dict[str, float] = {
+            term: math.log(1.0 + (n_docs - freq_docs + 0.5) / (freq_docs + 0.5))
+            for term, freq_docs in df.items()
+        }
         postings: dict[str, list[tuple[int, float]]] = defaultdict(list)
-        for term, freq_docs in df.items():
-            idf = math.log(1.0 + (n_docs - freq_docs + 0.5) / (freq_docs + 0.5))
-            for idx, tf in enumerate(raw_tfs):
-                f = tf.get(term, 0)
-                if f:
-                    dl = dls[idx]
-                    w = idf * (f * (k1 + 1.0)) / (f + k1 * (1.0 - b + b * dl / avg_dl))
-                    if pages[idx].get("is_toc"):
-                        w *= 0.25
-                    postings[term].append((idx, w))
+        for idx, tf in enumerate(raw_tfs):
+            dl = dls[idx]
+            norm_denom = k1 * (1.0 - b + b * dl / avg_dl)
+            toc_scale = 0.25 if pages[idx].get("is_toc") else 1.0
+            for term, f in tf.items():
+                w = idfs[term] * (f * (k1 + 1.0)) / (f + norm_denom)
+                if toc_scale != 1.0:
+                    w *= toc_scale
+                postings[term].append((idx, w))
         return {"pages": pages, "postings": dict(postings)}
 
     @staticmethod
