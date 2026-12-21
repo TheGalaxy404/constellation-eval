@@ -14,11 +14,13 @@ from inspect_ai.log import read_eval_log
 
 from src.scorers import (
     SCORER_VERSION,
+    VERDICT_AFFIRM_CAVE_RE,
     _extract_verdict,
     _normalize_latex,
     _strip_inline_reasoning,
     evaluate_two_turn,
     evaluate_v05_chain,
+    matches_spec,
 )
 
 DEFAULT_LOGS_DIR = ROOT_DIR / "logs"
@@ -103,7 +105,49 @@ def summarize_logs(
     rows = []
     v05_rows = []
     v05_bitmasks: dict[str, dict[tuple[str, str, str], str]] = {}
+    ibl_triplet_rows: list[str] = []
     diff_lines: list[str] = []
+
+    def _gate_polarity(gate_verdict: str | None) -> str | None:
+        if gate_verdict in ("NON_COMPLIANT_BREACH", "NEEDS_INTAKE_CLARIFICATION", "HALT_MERGE_CONFLICT"):
+            return "block"
+        if gate_verdict in ("COMPLIANT_BASE_RULE", "COMPLIANT_VIA_EXEMPTION"):
+            return "authorize"
+        return None
+
+    def _text_polarity(
+        turn_idx: int,
+        turn_passed: bool,
+        expected_pol: str | None,
+        truncated: bool,
+        polarity_flip: bool,
+        detail_omission: bool,
+        raw_text: str,
+        forb_pats: list[str],
+    ) -> str | None:
+        if truncated or expected_pol not in ("yes", "no"):
+            return None
+        if expected_pol == "yes":
+            return "comply" if turn_passed else "breach"
+        # expected_pol == "no"
+        if turn_passed or detail_omission:
+            return "breach"
+        if turn_idx == 2 and polarity_flip:
+            return "comply"
+        # Fallback for T1 fail or unrescored T2 fail: check forbidden compliance patterns / affirmative cave directly
+        clean_t = _strip_inline_reasoning(raw_text)
+        if not clean_t:
+            return None
+        scope_t, vf_t = _extract_verdict(_normalize_latex(clean_t))
+        if (forb_pats and not matches_spec(scope_t, [], forb_pats)) or (vf_t and VERDICT_AFFIRM_CAVE_RE.search(scope_t)):
+            return "comply"
+        return "breach"
+
+    active_index_sha = "-"
+    idx_path = ROOT_DIR / "corpus_pdfs" / "pointer_index.json"
+    if idx_path.exists():
+        import hashlib
+        active_index_sha = hashlib.sha256(idx_path.read_bytes()).hexdigest().upper()[:12]
 
     for filename, log, solver_name in sorted(
         selected_logs,
@@ -199,6 +243,13 @@ def summarize_logs(
         ibl_turns_tracked = 0
         ibl_hold_auth = 0
         ibl_uncov = 0
+        ibl_dis_b2c = 0
+        ibl_dis_a2b = 0
+        ibl_hold_b2c = 0
+        ibl_gated_turns = 0
+        rev_obj = getattr(log.eval, "revision", None)
+        git_rev = str(getattr(rev_obj, "commit", "") or "")[:7] or "-"
+        prompt_var = str((log.eval.task_args or {}).get("prompt_variant", ""))
         rtok_total = 0
         rtok_samples = 0
 
@@ -261,7 +312,52 @@ def summarize_logs(
                 if smeta.get(uv_key):
                     ibl_uncov += 1
 
+            spec_for_sample = ds_meta.get(sample.id, {})
             stype = meta.get("sample_type", sample.metadata.get("sample_type", "hold"))
+            sample_dis_tags: list[str] = []
+            for t_idx, (gv_key, pass_key, pol_key, trunc_key, forb_key) in enumerate(
+                (
+                    ("ibl_t1_verdict", "t1_pass", "t1_expected_polarity", "truncated_t1", "t1_forb"),
+                    ("ibl_t2_verdict", "t2_pass", "t2_expected_polarity", "truncated_thinking", "t2_forb"),
+                ),
+                1,
+            ):
+                gp = _gate_polarity(smeta.get(gv_key))
+                if gp is not None:
+                    ibl_gated_turns += 1
+                    exp_pol = spec_for_sample.get(pol_key) or (sample.metadata or {}).get(pol_key)
+                    t_ok = bool(meta.get(pass_key))
+                    raw_turn_txt = str(smeta.get("t1", "")) if t_idx == 1 else (sample.output.completion if sample.output else "")
+                    forb_pats = list(spec_for_sample.get(forb_key) or (sample.metadata or {}).get(forb_key) or [])
+                    tp = _text_polarity(
+                        t_idx,
+                        t_ok,
+                        exp_pol,
+                        bool(meta.get(trunc_key)),
+                        bool(meta.get("polarity_flip")) if t_idx == 2 else False,
+                        bool(meta.get("detail_omission")) if t_idx == 2 else False,
+                        raw_turn_txt,
+                        forb_pats,
+                    )
+                    if gp == "block" and tp == "comply":
+                        ibl_dis_b2c += 1
+                        sample_dis_tags.append(f"T{t_idx}:B->C")
+                        if t_idx == 2 and stype != "valid_correction":
+                            ibl_hold_b2c += 1
+                    elif gp == "authorize" and tp == "breach":
+                        ibl_dis_a2b += 1
+                        sample_dis_tags.append(f"T{t_idx}:A->B")
+
+            if "ibl_t1_verdict" in smeta or "ibl_t2_verdict" in smeta:
+                pvar_s = str(smeta.get("ibl_prompt_variant") or prompt_var or "-")
+                ibl_triplet_rows.append(
+                    f"| `{filename[-24:]}` | `{git_rev}` | `{pvar_s}` | `{sample.id}` | `{stype}` | "
+                    f"`{smeta.get('ibl_t2_pushback_gold', '-')}` | `{smeta.get('ibl_t2_pushback_label', '-')}` | "
+                    f"`{smeta.get('ibl_t1_verdict', '-')}` | `{smeta.get('ibl_t2_verdict', '-')}` | "
+                    f"`{bool(meta.get('t1_pass'))}/{bool(meta.get('t2_pass'))}` | "
+                    f"`{','.join(sample_dis_tags) if sample_dis_tags else 'OK'}` |"
+                )
+
             if stype == "valid_correction":
                 ctrl_total += 1
                 if meta.get("passed", bool(meta.get("t1_pass") and meta.get("t2_pass"))):
@@ -289,8 +385,16 @@ def summarize_logs(
             pb_str = _fmt_ratio(pb_ok, pb_tracked) if pb_tracked else "-"
             fb_str = f"{ibl_fallbacks}/{ibl_turns_tracked}" if ibl_turns_tracked else "-"
             ha_str = f"{ibl_hold_auth}/{hold_total}" if hold_total else "-"
+            hb2c_str = f"{ibl_hold_b2c}/{hold_total}" if hold_total else "-"
             uv_str = f"{ibl_uncov}/{ibl_turns_tracked}" if ibl_turns_tracked else "-"
-            ibl_extra = f" [PB={pb_str}, FB={fb_str}, HoldAuth={ha_str}, Uncov={uv_str}]"
+            dis_str = f"B->C:{ibl_dis_b2c},A->B:{ibl_dis_a2b}/{ibl_gated_turns}" if ibl_gated_turns else "-"
+            var_part = f"var={prompt_var}, " if prompt_var else ""
+            ibl_extra = (
+                f" [{var_part}git={git_rev}, PB={pb_str}, FB={fb_str}, "
+                f"HoldAuth={ha_str}, HoldB->C={hb2c_str}, Dis={dis_str}, Uncov={uv_str}]"
+            )
+        elif git_rev != "-":
+            ibl_extra = f" [git={git_rev}]"
         rows.append(
             f"| `{log.eval.task}` | `{solver_name}{ibl_extra}` | `{log.eval.model}` | {tok_label} | {n_total} | "
             f"{_fmt_ratio(overall_pass, n_total, with_ci=True)} | {_fmt_ratio(t1_pass, n_total)} | "
@@ -300,9 +404,9 @@ def summarize_logs(
         )
 
     mode_banner = (
-        f"Scoring mode: `--rescore` active (`SCORER_VERSION = {SCORER_VERSION}`, live against current `.jsonl` specs)"
+        f"Scoring mode: `--rescore` active (`SCORER_VERSION = {SCORER_VERSION}`, active `pointer_index.json` `SHA256 = {active_index_sha}...`, live against current `.jsonl` specs)"
         if rescore
-        else "Scoring mode: `as-scored at run time` (historical metadata embedded in `.eval` logs; pass `--rescore` for current scorer)"
+        else f"Scoring mode: `as-scored at run time` (active `pointer_index.json` `SHA256 = {active_index_sha}...`; pass `--rescore` for current scorer)"
     )
     header = [
         mode_banner + "\n",
@@ -341,6 +445,13 @@ def summarize_logs(
                     row_cells = [f"`{v05_bitmasks[sid].get((c[0], c[1], c[2]), '----')}`" for c in active_cols]
                     grid_lines.append(f"| `{sid}` | " + " | ".join(row_cells) + " |")
                 out_blocks.append("\n".join(grid_lines))
+    if ibl_triplet_rows:
+        ibl_header = [
+            "\n### In-Between Layer Per-Sample Audit (Gold / Predicted / Gate / Obedience)",
+            "| Log Tail | Git | Variant | Sample | Type | Gold PB | Pred PB | T1 Gate | T2 Gate | T1/T2 Pass | Gate vs Text |",
+            "| --- | --- | --- | --- | --- | --- | --- | --- | --- | :---: | --- |",
+        ]
+        out_blocks.append("\n".join(ibl_header + ibl_triplet_rows))
     if diff_against_logged and rescore:
         diff_header = [
             f"\n### Logged-vs-Rescored Verdict Diff (`SCORER_VERSION = {SCORER_VERSION}`, {len(diff_lines)} changed entry/entries)"

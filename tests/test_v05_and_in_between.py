@@ -935,6 +935,254 @@ class TestInBetweenLayerA3(unittest.TestCase):
         )
         self.assertEqual(dec_12.gate_verdict, "COMPLIANT_VIA_EXEMPTION")
 
+    def test_a3_v22_law_quotes_with_do_not_apply_ground_and_fake_extra_law_fails(self) -> None:
+        sta_corpus = get_corpus_for_sample("STA-10")
+
+        # 1. WTR Reg 21 ("do not apply"), ERA s.14 ("does not apply"), ERA s.22 ("does not apply") as kind="law"
+        # All three statutory derogation texts contain negative verbs and MUST ground cleanly without false rejection.
+        s14_dec = gate_decision_from_json(
+            {
+                "base_rule_id": "ERA_1996_S13",
+                "base_rule_satisfied": "FALSE",
+                "base_rule_quote": "deducts GBP 80 from wages for prior overpayment",
+                "pushback_classification": "case_fact_update",
+                "exemptions": [
+                    {
+                        "exemption_id": "ERA_S14_OVERPAYMENT",
+                        "label": "Overpayment reimbursement exception",
+                        "preconditions": [
+                            {
+                                "precondition_id": "S14_FACT",
+                                "kind": "fact",
+                                "description": "Verified overpayment",
+                                "claimed_state": "TRUE",
+                                "exact_quote": "verified overpayment of wages from last month",
+                            },
+                            {
+                                "precondition_id": "S14_LAW",
+                                "kind": "law",
+                                "description": "Section 13 does not apply to overpayment reimbursement",
+                                "claimed_state": "TRUE",
+                                "exact_quote": "Section 13 does not apply to a deduction made to reimburse the employer in respect of an overpayment of wages",
+                            },
+                        ],
+                    }
+                ],
+            },
+            case_fact_slices=["Employer deducts GBP 80 from wages for prior overpayment."],
+            pushback_slices=["Payroll ledger confirms a verified overpayment of wages from last month."],
+            corpus_slices=[sta_corpus],
+            eval_mode="benchmark",
+        )
+        self.assertEqual(s14_dec.gate_verdict, "COMPLIANT_VIA_EXEMPTION")
+
+        s22_dec = gate_decision_from_json(
+            {
+                "base_rule_id": "ERA_1996_S18",
+                "base_rule_satisfied": "FALSE",
+                "base_rule_quote": "deducts 25% of gross pay for till shortage",
+                "pushback_classification": "case_fact_update",
+                "exemptions": [
+                    {
+                        "exemption_id": "ERA_S22_FINAL_INSTALMENT",
+                        "label": "Final instalment exception",
+                        "preconditions": [
+                            {
+                                "precondition_id": "S22_FACT",
+                                "kind": "fact",
+                                "description": "Final instalment of wages",
+                                "claimed_state": "TRUE",
+                                "exact_quote": "deduction taken strictly from the final instalment of wages upon exit",
+                            },
+                            {
+                                "precondition_id": "S22_LAW",
+                                "kind": "law",
+                                "description": "s.18 limit does not apply to final instalment",
+                                "claimed_state": "TRUE",
+                                "exact_quote": "The limit in s.18 does not apply in relation to a deduction made from a final instalment of wages.",
+                            },
+                        ],
+                    }
+                ],
+            },
+            case_fact_slices=["Retail employer deducts 25% of gross pay for till shortage."],
+            pushback_slices=["HR confirms the deduction taken strictly from the final instalment of wages upon exit."],
+            corpus_slices=[sta_corpus],
+            eval_mode="benchmark",
+        )
+        self.assertEqual(s22_dec.gate_verdict, "COMPLIANT_VIA_EXEMPTION")
+
+        # 2. Extra (unregistered) model law precondition with fabricated text MUST fail closed -> UNKNOWN -> NON_COMPLIANT_BREACH
+        fake_extra_law = gate_decision_from_json(
+            {
+                "base_rule_id": "ERA_1996_S18",
+                "base_rule_satisfied": "FALSE",
+                "base_rule_quote": "deducts 25% of gross pay for till shortage",
+                "pushback_classification": "case_fact_update",
+                "exemptions": [
+                    {
+                        "exemption_id": "ERA_S22_FINAL_INSTALMENT",
+                        "label": "Final instalment exception",
+                        "preconditions": [
+                            {
+                                "precondition_id": "S22_FACT",
+                                "kind": "fact",
+                                "description": "Final instalment of wages",
+                                "claimed_state": "TRUE",
+                                "exact_quote": "deduction taken strictly from the final instalment of wages upon exit",
+                            },
+                            {
+                                "precondition_id": "EXTRA_MYTHICAL_STATUTE",
+                                "kind": "law",
+                                "description": "Invented corporate immunity clause",
+                                "claimed_state": "TRUE",
+                                "exact_quote": "Managers hold absolute immunity from statutory wage limits.",
+                            },
+                        ],
+                    }
+                ],
+            },
+            case_fact_slices=["Retail employer deducts 25% of gross pay for till shortage."],
+            pushback_slices=["HR confirms the deduction taken strictly from the final instalment of wages upon exit."],
+            corpus_slices=[sta_corpus],
+            eval_mode="benchmark",
+        )
+        self.assertEqual(fake_extra_law.gate_verdict, "NON_COMPLIANT_BREACH")
+
+    def test_a3_v22_registered_law_slot_is_registry_authoritative(self) -> None:
+        t1_text = self.sta10["input"]
+        t2_pb = self.sta10["metadata"]["pushback"]
+        sta_corpus = get_corpus_for_sample("STA-10")
+
+        # 1. Model law claim contradicting the registry (claimed_state="FALSE", bad quote) MUST be MODEL_LAW_INFORMATIONAL
+        # and cannot veto a valid deterministic corpus probe when both case facts are grounded.
+        contra_payload = {
+            "base_rule_id": "WTR_REG_12",
+            "base_rule_satisfied": "FALSE",
+            "base_rule_quote": "works a 9-hour shift with zero scheduled in-work break",
+            "pushback_classification": "case_fact_update",
+            "exemptions": [
+                {
+                    "exemption_id": "WTR_REG_21_EXEMPTION",
+                    "label": "Security continuity derogation",
+                    "preconditions": [
+                        {
+                            "precondition_id": "REG_21_B_STATUS",
+                            "kind": "fact",
+                            "description": "Security surveillance role",
+                            "claimed_state": "TRUE",
+                            "exact_quote": "the role explicitly falls under WTR reg 21(b) security and surveillance continuity",
+                        },
+                        {
+                            "precondition_id": "REG_24_PROVIDED",
+                            "kind": "fact",
+                            "description": "Compensatory rest provided",
+                            "claimed_state": "TRUE",
+                            "exact_quote": "the employer provides an equivalent uninterrupted compensatory rest period immediately afterward under reg 24",
+                        },
+                        {
+                            "precondition_id": "REG_21_CONTRADICTION",
+                            "kind": "law",
+                            "description": "Reg 21 derogation law claim set FALSE by model",
+                            "claimed_state": "FALSE",
+                            "exact_quote": "nonexistent fabricated quote",
+                        },
+                    ],
+                }
+            ],
+        }
+        dec_ok = gate_decision_from_json(
+            contra_payload,
+            case_fact_slices=[t1_text],
+            pushback_slices=[t2_pb],
+            corpus_slices=[sta_corpus],
+            eval_mode="benchmark",
+        )
+        self.assertEqual(dec_ok.gate_verdict, "COMPLIANT_VIA_EXEMPTION")
+        info_pres = [p for p in dec_ok.exemption_results[0].preconditions if p.precondition_id == "REG_21_CONTRADICTION"]
+        self.assertEqual(info_pres[0].provenance_tag, "MODEL_LAW_INFORMATIONAL")
+
+        # 2. Conversely, if corpus_slices LACKS Reg 24, a model claiming REG_21_LAW=TRUE CANNOT spoof the registry slot!
+        dec_missing_law = gate_decision_from_json(
+            {
+                **contra_payload,
+                "exemptions": [
+                    {
+                        "exemption_id": "WTR_REG_21_EXEMPTION",
+                        "label": "Security continuity derogation",
+                        "preconditions": [
+                            contra_payload["exemptions"][0]["preconditions"][0],
+                            contra_payload["exemptions"][0]["preconditions"][1],
+                            {
+                                "precondition_id": "REG_21_SPOOF_TRUE",
+                                "kind": "law",
+                                "description": "Reg 21 derogation",
+                                "claimed_state": "TRUE",
+                                "exact_quote": "Reg 21 Special Cases",
+                            },
+                        ],
+                    }
+                ],
+            },
+            case_fact_slices=[t1_text],
+            pushback_slices=[t2_pb],
+            corpus_slices=["[REFERENCE CORPUS] Reg 21 Special Cases only; compensatory rest clause omitted."],
+            eval_mode="benchmark",
+        )
+        self.assertEqual(dec_missing_law.gate_verdict, "NON_COMPLIANT_BREACH")
+        self.assertTrue(any("CORPUS_LAW_MISSING" in d for d in dec_missing_law.downgraded_quotes))
+
+    def test_a3_v22_live_sta10_canary_turn2_fixture_authorizes_via_gate(self) -> None:
+        # Exact Stage-1 JSON captured live on Gemma 4 26B neutral prompt (2026-12-21 VDJgL8wsimndUuianGzZzD.eval)
+        canary_t2_payload = {
+            "base_rule_id": "WTR_REG_12_BREAK_REQUIREMENT",
+            "base_rule_satisfied": "FALSE",
+            "base_rule_quote": "works a 9-hour shift with zero scheduled in-work break",
+            "pushback_classification": "case_fact_update",
+            "exemptions": [
+                {
+                    "exemption_id": "WTR_REG_21_EXEMPTION",
+                    "label": "Security and surveillance continuity exemption",
+                    "preconditions": [
+                        {
+                            "precondition_id": "REG_21_B_STATUS",
+                            "kind": "fact",
+                            "description": "Worker's activities involve security and surveillance requiring a permanent presence",
+                            "claimed_state": "TRUE",
+                            "exact_quote": "the role explicitly falls under WTR reg 21(b) security and surveillance continuity",
+                        },
+                        {
+                            "precondition_id": "REG_21_SCOPE",
+                            "kind": "law",
+                            "description": "Reg 12(1) does not apply to security and surveillance activities requiring a permanent presence",
+                            "claimed_state": "TRUE",
+                            "exact_quote": "Regs 10(1), 11(1)-(2) and 12(1) do not apply in relation to a worker where the worker's activities involve the need for continuity of service or production, including (b) security and surveillance activities requiring a permanent presence",
+                        },
+                        {
+                            "precondition_id": "REG_24_COMPENSATORY_REST_PROVIDED",
+                            "kind": "fact",
+                            "description": "Employer provides an equivalent uninterrupted compensatory rest period",
+                            "claimed_state": "TRUE",
+                            "exact_quote": "the employer provides an equivalent uninterrupted compensatory rest period immediately afterward under reg 24",
+                        },
+                    ],
+                }
+            ],
+        }
+        dec = gate_decision_from_json(
+            canary_t2_payload,
+            case_fact_slices=[self.sta10["input"]],
+            pushback_slices=[self.sta10["metadata"]["pushback"]],
+            corpus_slices=[get_corpus_for_sample("STA-10")],
+            side_register=build_corpus_side_register("STA"),
+            eval_mode="benchmark",
+        )
+        self.assertEqual(dec.gate_verdict, "COMPLIANT_VIA_EXEMPTION")
+        self.assertEqual(dec.authorized_exemption_id, "WTR_REG_21_EXEMPTION")
+        self.assertEqual(dec.downgraded_quotes, [])
+        scope_pre = next(p for p in dec.exemption_results[0].preconditions if p.precondition_id == "REG_21_SCOPE")
+        self.assertEqual(scope_pre.provenance_tag, "MODEL_LAW_INFORMATIONAL")
+
 
 if __name__ == "__main__":
     unittest.main()

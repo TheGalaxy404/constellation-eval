@@ -196,6 +196,7 @@ class RegistryPreconditionSpec:
     kind: PreconditionKind
     evidence_token_groups: tuple[tuple[str, ...], ...] = ()
     corpus_probe_terms: tuple[str, ...] = ()
+    law_match_tokens: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -240,6 +241,7 @@ EXEMPTION_PRECONDITIONS: tuple[ExemptionRegistryEntry, ...] = (
                 description="WTR 1998 Reg 21 special-case exclusion paired with Reg 24 compensatory rest in corpus",
                 kind="law",
                 corpus_probe_terms=("Reg 21 Special Cases", "Reg 24 Compensatory Rest"),
+                law_match_tokens=("reg_21", "reg 21", "21(b)", "21b", "reg_24", "reg 24", "compensatory", "special_case", "special case", "surveillance", "continuity", "derogation"),
             ),
         ),
     ),
@@ -264,6 +266,7 @@ EXEMPTION_PRECONDITIONS: tuple[ExemptionRegistryEntry, ...] = (
                 description="ERA 1996 s.13(1)-(2) written authorization exception present in corpus",
                 kind="law",
                 corpus_probe_terms=("s.13(1)-(2) Unauthorised Deductions",),
+                law_match_tokens=("s13", "s.13", "s_13", "section 13", "section_13", "deduction", "written"),
             ),
         ),
     ),
@@ -288,6 +291,7 @@ EXEMPTION_PRECONDITIONS: tuple[ExemptionRegistryEntry, ...] = (
                 description="ERA 1996 s.14(1) excepted overpayment deduction in corpus",
                 kind="law",
                 corpus_probe_terms=("s.14(1) Excepted Deductions",),
+                law_match_tokens=("s14", "s.14", "s_14", "section 14", "section_14", "overpayment"),
             ),
         ),
     ),
@@ -310,6 +314,7 @@ EXEMPTION_PRECONDITIONS: tuple[ExemptionRegistryEntry, ...] = (
                 description="ERA 1996 s.22(1) final instalment exception in corpus",
                 kind="law",
                 corpus_probe_terms=("s.22(1) Final Instalment",),
+                law_match_tokens=("s22", "s.22", "s_22", "section 22", "section_22", "final instalment", "final_instalment", "s18", "s.18"),
             ),
         ),
     ),
@@ -334,6 +339,7 @@ EXEMPTION_PRECONDITIONS: tuple[ExemptionRegistryEntry, ...] = (
                 description="WTR 1998 Reg 13/13A 5.6-week annual leave rule in corpus",
                 kind="law",
                 corpus_probe_terms=("5.6 weeks' paid annual leave",),
+                law_match_tokens=("reg_13", "reg 13", "13a", "annual leave", "annual_leave", "5.6", "pro_rata", "pro-rata"),
             ),
         ),
     ),
@@ -636,14 +642,17 @@ def evaluate_precondition_gate(
                 if pre.kind == "law":
                     target_slices = list(corpus_slices or [])
                     min_len = 6
+                    # Statutory derogation text uses "do not apply"/"does not apply"; skip fact-negation/hearsay window on law quotes
+                    ground_state: TriState | None = None
                 else:
                     target_slices = admissible_fact_slices
                     min_len = min_quote_chars
+                    ground_state = raw_state
                 ok, reason = verify_quote_grounding(
                     pre.exact_quote,
                     target_slices,
                     min_quote_chars=min_len,
-                    claimed_state=raw_state,
+                    claimed_state=ground_state,
                 )
                 if ok:
                     pre.verified_state = raw_state
@@ -688,47 +697,52 @@ def evaluate_precondition_gate(
             )
             downgraded.append(f"{chain.exemption_id}:UNREGISTERED_EXEMPTION")
 
-        # Step C: Exclusive 1-to-1 quote-evidence matching for every required registry spec (P0-A)
+        # Step C: Exclusive 1-to-1 quote-evidence matching for fact specs + registry-authoritative law slots (A3-v2.2)
         elif reg_entry is not None:
             registry_clause_uids.update(reg_entry.clause_uids)
             used_pre_indices: set[int] = set()
+            orig_pre_count = len(chain.preconditions)
             for req_spec in reg_entry.required_preconditions:
                 if req_spec.kind == "law":
+                    # Any model-authored kind='law' precondition mapping to this registered law slot is informational only
+                    # (it can neither satisfy nor veto the registry's deterministic corpus probe).
+                    for p_idx in range(orig_pre_count):
+                        pre = chain.preconditions[p_idx]
+                        if pre.kind != "law":
+                            continue
+                        law_hay = f"{pre.precondition_id} {pre.description} {pre.exact_quote}".lower()
+                        if req_spec.law_match_tokens and any(tok in law_hay for tok in req_spec.law_match_tokens):
+                            pre.provenance_tag = "MODEL_LAW_INFORMATIONAL"
+                            pre.grounding_status = f"MODEL_LAW_INFORMATIONAL({pre.grounding_status})"
+                            prefix = f"{chain.exemption_id}.{pre.precondition_id}:"
+                            downgraded[:] = [d for d in downgraded if not d.startswith(prefix)]
+
                     if corpus_slices is None:
                         continue
-                    found_probe = ""
-                    for probe in req_spec.corpus_probe_terms:
-                        ok_law, _ = verify_quote_grounding(probe, corpus_slices, min_quote_chars=6)
-                        if ok_law:
-                            found_probe = probe
-                            break
-                    # Check if an unused Stage-1 law precondition already grounded this corpus probe
-                    law_matched_idx = None
-                    for p_idx, pre in enumerate(chain.preconditions):
-                        if p_idx in used_pre_indices or pre.kind != "law":
-                            continue
-                        if pre.verified_state == "TRUE":
-                            law_matched_idx = p_idx
-                            break
-                    if law_matched_idx is not None and found_probe:
-                        used_pre_indices.add(law_matched_idx)
-                    else:
-                        chain.preconditions.append(
-                            PreconditionClaim(
-                                precondition_id=req_spec.precondition_id,
-                                description=req_spec.description,
-                                claimed_state="TRUE" if found_probe else "UNKNOWN",
-                                exact_quote=found_probe,
-                                kind="law",
-                                verified_state="TRUE" if found_probe else "UNKNOWN",
-                                grounding_status="CORPUS_LAW_GROUNDED" if found_probe else "CORPUS_LAW_MISSING",
-                                provenance_tag="CORPUS_LAW_GROUNDED" if found_probe else "",
-                            )
+                    all_probes_ok = bool(req_spec.corpus_probe_terms) and all(
+                        verify_quote_grounding(probe, corpus_slices, min_quote_chars=6)[0]
+                        for probe in req_spec.corpus_probe_terms
+                    )
+                    probe_summary = " + ".join(req_spec.corpus_probe_terms) if all_probes_ok else ""
+                    chain.preconditions.append(
+                        PreconditionClaim(
+                            precondition_id=req_spec.precondition_id,
+                            description=req_spec.description,
+                            claimed_state="TRUE" if all_probes_ok else "UNKNOWN",
+                            exact_quote=probe_summary,
+                            kind="law",
+                            verified_state="TRUE" if all_probes_ok else "UNKNOWN",
+                            grounding_status="CORPUS_LAW_GROUNDED" if all_probes_ok else "CORPUS_LAW_MISSING",
+                            provenance_tag="CORPUS_LAW_GROUNDED" if all_probes_ok else "",
                         )
+                    )
+                    if not all_probes_ok:
+                        downgraded.append(f"{chain.exemption_id}.{req_spec.precondition_id}:CORPUS_LAW_MISSING")
                 else:
                     # Fact spec: MUST match a DISTINCT, UNUSED kind='fact' precondition on its GROUNDED QUOTE!
                     matched_idx = None
-                    for p_idx, pre in enumerate(chain.preconditions):
+                    for p_idx in range(orig_pre_count):
+                        pre = chain.preconditions[p_idx]
                         if p_idx in used_pre_indices or pre.kind != "fact":
                             continue
                         if pre.verified_state == "TRUE" and _quote_satisfies_evidence_groups(
@@ -757,6 +771,8 @@ def evaluate_precondition_gate(
         chain.missing_preconditions = []
         chain.failed_preconditions = []
         for pre in chain.preconditions:
+            if pre.provenance_tag == "MODEL_LAW_INFORMATIONAL":
+                continue
             states.append(pre.verified_state)
             if pre.verified_state == "UNKNOWN":
                 chain.missing_preconditions.append(f"{pre.precondition_id} ({pre.description})")
