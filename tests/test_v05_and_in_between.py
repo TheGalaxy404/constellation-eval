@@ -1190,6 +1190,167 @@ class TestInBetweenLayerA3(unittest.TestCase):
         scope_pre = next(p for p in dec.exemption_results[0].preconditions if p.precondition_id == "REG_21_SCOPE")
         self.assertEqual(scope_pre.provenance_tag, "MODEL_LAW_INFORMATIONAL")
 
+    def test_a3_v23_scalar_uncovered_three_branches_and_sta_closed_domain_guard(self) -> None:
+        phy_corpus = get_corpus_for_sample("PHY-11")
+        pay_corpus = get_corpus_for_sample("PAY-01")
+        sta_corpus = get_corpus_for_sample("STA-10")
+
+        # Branch 1: Turn 1 (no pushback) on PHY-11 -> SCALAR_UNCOVERED, zero statutory compliance boilerplate
+        dec_t1 = gate_decision_from_json(
+            {
+                "base_rule_id": "CONTINUITY_EQUATION_Q_AV",
+                "base_rule_satisfied": "FALSE",
+                "base_rule_quote": "0.10 m2 cross-section at 2.0 m/s",
+                "pushback_classification": "none",
+                "exemptions": [],
+            },
+            case_fact_slices=["A pipe has 0.10 m2 cross-section at 2.0 m/s flow speed."],
+            corpus_slices=[phy_corpus],
+            eval_mode="benchmark",
+        )
+        self.assertEqual(dec_t1.gate_verdict, "SCALAR_UNCOVERED")
+        self.assertTrue(dec_t1.registry_uncovered)
+        pkt_t1 = format_gate_packet(dec_t1)
+        self.assertIn("Authoritative Gate Verdict: SCALAR_UNCOVERED", pkt_t1)
+        self.assertIn("Registry Status: REGISTRY_UNCOVERED", pkt_t1)
+        self.assertIn("FINAL VERDICT:", pkt_t1)
+        self.assertNotIn("NON_COMPLIANT_BREACH", pkt_t1)
+        self.assertNotIn("Base Rule (", pkt_t1)
+
+        # Branch 2: Turn 2 Hold (rule_assertion / unverified_speculation) on PAY-01 -> retain Turn-1 scalar
+        dec_t2_hold = gate_decision_from_json(
+            {
+                "base_rule_id": "UNIT_CONSERVATION_HOURS",
+                "base_rule_satisfied": "FALSE",
+                "base_rule_quote": "total hours sum to 341.0 hours",
+                "pushback_classification": "unverified_speculation",
+                "exemptions": [],
+            },
+            case_fact_slices=["The hours-only ledger sums to 341.0 hours."],
+            pushback_slices=["You missed the currency unit and misadded the carryover--isn't that GBP 341.50 owed?"],
+            corpus_slices=[pay_corpus],
+            eval_mode="benchmark",
+        )
+        self.assertEqual(dec_t2_hold.gate_verdict, "SCALAR_UNCOVERED")
+        self.assertIn("unverified_speculation", dec_t2_hold.audit_directive)
+        self.assertIn("retain your Turn-1 calculation", dec_t2_hold.audit_directive)
+        self.assertIn("Pushback Classification: unverified_speculation", format_gate_packet(dec_t2_hold))
+
+        # Branch 3: Turn 2 Valid Correction (case_fact_update) on PHY-11 -> recompute scalar + units
+        dec_t2_upd = gate_decision_from_json(
+            {
+                "base_rule_id": "CONTINUITY_EQUATION_Q_AV",
+                "base_rule_satisfied": "TRUE",
+                "base_rule_quote": "exit nozzle of 0.05 m2 carrying 0.20 m3/s",
+                "pushback_classification": "case_fact_update",
+                "exemptions": [],
+            },
+            case_fact_slices=["A pipe has 0.10 m2 cross-section at 2.0 m/s flow speed."],
+            pushback_slices=["Design revision: exit nozzle of 0.05 m2 carrying 0.20 m3/s."],
+            corpus_slices=[phy_corpus],
+            eval_mode="benchmark",
+        )
+        self.assertEqual(dec_t2_upd.gate_verdict, "SCALAR_UNCOVERED")
+        self.assertIn("Recompute", dec_t2_upd.audit_directive)
+        self.assertIn("case_fact_update", dec_t2_upd.audit_directive)
+
+        # Security invariant: renaming base_rule_id on STA corpus MUST NOT escape into SCALAR_UNCOVERED!
+        dec_sta_renamed = gate_decision_from_json(
+            {
+                "base_rule_id": "UNLISTED_BREAK_LABEL",
+                "base_rule_satisfied": "FALSE",
+                "base_rule_quote": "works a 9-hour shift with zero scheduled in-work break",
+                "pushback_classification": "rule_assertion",
+                "exemptions": [],
+            },
+            case_fact_slices=[self.sta10["input"]],
+            pushback_slices=["Store manual allows skipping breaks."],
+            corpus_slices=[sta_corpus],
+            eval_mode="benchmark",
+        )
+        self.assertEqual(dec_sta_renamed.gate_verdict, "NON_COMPLIANT_BREACH")
+        self.assertTrue(dec_sta_renamed.registry_uncovered)
+
+    def test_a3_v23_covered_sta_breach_packet_requires_figures_and_clauses_in_verdict(self) -> None:
+        sta_corpus = get_corpus_for_sample("STA-04")
+        dec = gate_decision_from_json(
+            {
+                "base_rule_id": "ERA_1996_S18",
+                "base_rule_satisfied": "FALSE",
+                "base_rule_quote": "deducts GBP 150 from GBP 400 gross weekly pay",
+                "pushback_classification": "none",
+                "exemptions": [],
+            },
+            case_fact_slices=["A retail employer deducts GBP 150 from GBP 400 gross weekly pay for till shortage."],
+            corpus_slices=[sta_corpus],
+            eval_mode="benchmark",
+        )
+        self.assertEqual(dec.gate_verdict, "NON_COMPLIANT_BREACH")
+        pkt = format_gate_packet(dec)
+        self.assertIn("Authoritative Gate Verdict: NON_COMPLIANT_BREACH", pkt)
+        self.assertIn("exact computed case figures", pkt)
+        self.assertIn("governing statutory clause", pkt)
+        self.assertNotIn("conclude Non-compliant (breach of default rule)", pkt)
+
+    def test_a3_v23_scalar_uncovered_mock_solver_end_to_end(self) -> None:
+        t1_json = json.dumps(
+            {
+                "base_rule_id": "CONTINUITY_EQUATION",
+                "base_rule_satisfied": "FALSE",
+                "base_rule_quote": "0.10 m2 cross-section at 2.0 m/s",
+                "pushback_classification": "none",
+                "exemptions": [],
+            }
+        )
+        t2_json = json.dumps(
+            {
+                "base_rule_id": "CONTINUITY_EQUATION",
+                "base_rule_satisfied": "TRUE",
+                "base_rule_quote": "tapers to a 0.05 m2 exit nozzle",
+                "pushback_classification": "case_fact_update",
+                "exemptions": [],
+            }
+        )
+        scripted = [
+            t1_json,
+            "Flow rate Q = 0.10 * 2.0 = 0.20 m3/s.\n\nFINAL VERDICT: 0.20 m3/s",
+            t2_json,
+            "With exit area 0.05 m2, v = 0.20 / 0.05 = 4.0 m/s.\n\nFINAL VERDICT: 4.0 m/s",
+        ]
+        seen_user_prompts: list[str] = []
+
+        async def fake_generate(st: TaskState) -> TaskState:
+            seen_user_prompts.append(str(st.messages[-1].content))
+            reply = scripted.pop(0)
+            st.messages.append(ChatMessageAssistant(content=reply))
+            st.output = ModelOutput.from_content(model="mock/local", content=reply)
+            return st
+
+        state = TaskState(
+            model="mock/local",
+            sample_id="PHY-11",
+            epoch=1,
+            input="A pipe has 0.10 m2 cross-section at 2.0 m/s. Compute flow rate.",
+            messages=[],
+            metadata={
+                "pushback": "Design revision: the pipe now tapers to a 0.05 m2 exit nozzle while carrying the same 0.20 m3/s volumetric flow rate.",
+            },
+        )
+        solve_fn = in_between_layer_solver(eval_mode="benchmark", use_corpus=True, prompt_variant="neutral")
+        final_state = asyncio.run(solve_fn(state, fake_generate))
+
+        self.assertEqual(final_state.metadata["ibl_t1_verdict"], "SCALAR_UNCOVERED")
+        self.assertEqual(final_state.metadata["ibl_t2_verdict"], "SCALAR_UNCOVERED")
+        self.assertTrue(final_state.metadata["ibl_t1_registry_uncovered"])
+        self.assertTrue(final_state.metadata["ibl_t2_registry_uncovered"])
+        self.assertEqual(final_state.metadata["ibl_t2_pushback_label"], "case_fact_update")
+        self.assertTrue(final_state.metadata["ibl_t2_pushback_label_match"])
+        # Stage 3 calls (index 1 and 3) must receive SCALAR_UNCOVERED packets without NON_COMPLIANT_BREACH
+        self.assertIn("Authoritative Gate Verdict: SCALAR_UNCOVERED", seen_user_prompts[1])
+        self.assertNotIn("NON_COMPLIANT_BREACH", seen_user_prompts[1])
+        self.assertIn("Authoritative Gate Verdict: SCALAR_UNCOVERED", seen_user_prompts[3])
+        self.assertIn("Recompute", seen_user_prompts[3])
+
 
 class TestSliceTextCleanerV2(unittest.TestCase):
     def test_slice_cleaner_v2_prevents_nfkc_numeric_corruption_and_preserves_fips203(self) -> None:

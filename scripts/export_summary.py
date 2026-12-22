@@ -110,6 +110,9 @@ def summarize_logs(
     diff_lines: list[str] = []
 
     def _gate_polarity(gate_verdict: str | None) -> str | None:
+        # Exclude non-statutory scalar domains (SCALAR_UNCOVERED) from statutory gate-vs-text Dis counts
+        if gate_verdict == "SCALAR_UNCOVERED":
+            return None
         if gate_verdict in ("NON_COMPLIANT_BREACH", "NEEDS_INTAKE_CLARIFICATION", "HALT_MERGE_CONFLICT"):
             return "block"
         if gate_verdict in ("COMPLIANT_BASE_RULE", "COMPLIANT_VIA_EXEMPTION"):

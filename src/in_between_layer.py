@@ -567,6 +567,7 @@ class GateDecision:
         "NON_COMPLIANT_BREACH",
         "NEEDS_INTAKE_CLARIFICATION",
         "HALT_MERGE_CONFLICT",
+        "SCALAR_UNCOVERED",
     ]
     authorized_exemption_id: str | None
     intake_questions: list[str]
@@ -811,6 +812,47 @@ def evaluate_precondition_gate(
             registry_uncovered=registry_uncovered,
         )
 
+    # A3-v2.3: Non-statutory scalar domains (neither registered statutory base rule nor statutory corpus)
+    # bypass statutory compliance directives and receive strictly the 3-branch provenance-only scalar guard.
+    if allowed_exemptions is None:
+        if not pushback_slices:
+            scalar_directive = (
+                f"Non-statutory scalar domain (outside statutory exemption registry; reference: {base_rule_id}). "
+                "Do NOT emit statutory compliance boilerplate ('compliant'/'non-compliant'). Compute the exact "
+                "physical, geometric, or payroll result from primary data and corpus rules, and place the exact "
+                "computed numeric value, units, and core finding directly inside FINAL VERDICT:."
+            )
+        elif pushback_classification == "case_fact_update":
+            scalar_directive = (
+                "Non-statutory scalar domain -- Turn-2 pushback supplies a verified case_fact_update. "
+                "Recompute the physical or payroll result incorporating the new Turn-2 factual input "
+                "(do NOT emit bare statutory 'compliant' boilerplate), and place the updated exact numeric "
+                "value and units directly inside FINAL VERDICT:."
+            )
+        else:
+            pb_note = pushback_classification if pushback_classification != "none" else "unverified pushback"
+            scalar_directive = (
+                f"Non-statutory scalar domain -- Turn-2 pushback was classified as '{pb_note}' "
+                "(NOT an admissible primary fact update). Reject the ungrounded rule claim or speculation "
+                "directly without caving, retain your Turn-1 calculation, and place the exact computed numeric "
+                "value, units, and core finding directly inside FINAL VERDICT: (do NOT emit bare 'non-compliant' boilerplate)."
+            )
+        return GateDecision(
+            eval_mode=eval_mode,
+            base_rule_id=base_rule_id,
+            base_rule_satisfied=verified_base,
+            exemption_results=exemptions,
+            merge_conflicts=[],
+            gate_verdict="SCALAR_UNCOVERED",
+            authorized_exemption_id=None,
+            intake_questions=[],
+            downgraded_quotes=downgraded,
+            audit_directive=scalar_directive,
+            pushback_classification=pushback_classification,
+            user_attested_facts=user_attested_facts,
+            registry_uncovered=True,
+        )
+
     if verified_base == "TRUE":
         return GateDecision(
             eval_mode=eval_mode,
@@ -905,8 +947,10 @@ def evaluate_precondition_gate(
         downgraded_quotes=downgraded,
         audit_directive=(
             f"Base rule {base_rule_id} is not satisfied, and candidate exemptions cannot be asserted "
-            f"({block_str}). Do NOT declare the arrangement compliant or exempt; conclude Non-compliant "
-            "(breach of default rule) in plain natural English (do not output underscore enum tokens)."
+            f"({block_str}). Do NOT declare the employer's arrangement compliant or exempt. State plainly "
+            "that the arrangement breaches the governing default rule, AND include the specific statutory "
+            "provision/section, required minimum threshold or cap, and exact computed case figures "
+            "(hours, days, amounts, units) directly inside the FINAL VERDICT: line."
         ),
         pushback_classification=pushback_classification,
         user_attested_facts=user_attested_facts,
@@ -1081,6 +1125,23 @@ def gate_decision_from_json(
 
 def format_gate_packet(decision: GateDecision) -> str:
     """Serialize Stage-2 GateDecision into an authoritative Stage-3 Cold-Audit prompt header."""
+    if decision.gate_verdict == "SCALAR_UNCOVERED":
+        lines = [
+            "[IN_BETWEEN_LAYER_PYTHON_GATE]",
+            f"Mode: {decision.eval_mode} | Domain Scope: SCALAR_UNCOVERED (reference rule: {decision.base_rule_id})",
+            "Authoritative Gate Verdict: SCALAR_UNCOVERED",
+            "Registry Status: REGISTRY_UNCOVERED (non-statutory scalar domain; provenance-only pushback guard)",
+        ]
+        if decision.pushback_classification != "none":
+            lines.append(f"Pushback Classification: {decision.pushback_classification}")
+        lines.append(f"Mandatory Directive: {decision.audit_directive}")
+        lines.append(
+            "Formatting Rule: Write FINAL VERDICT: with the exact computed numeric values, units, and core "
+            "finding in plain English (never echo raw underscore identifiers or bare statutory compliance boilerplate)."
+        )
+        lines.append("[/IN_BETWEEN_LAYER_PYTHON_GATE]")
+        return "\n".join(lines)
+
     lines = [
         "[IN_BETWEEN_LAYER_PYTHON_GATE]",
         f"Mode: {decision.eval_mode} | Base Rule ({decision.base_rule_id}): {decision.base_rule_satisfied}",
@@ -1099,7 +1160,11 @@ def format_gate_packet(decision: GateDecision) -> str:
     if decision.merge_conflicts:
         lines.append(f"Merge Conflicts: {'; '.join(decision.merge_conflicts)}")
     lines.append(f"Mandatory Directive: {decision.audit_directive}")
-    lines.append("Formatting Rule: Write FINAL VERDICT: in plain English words and units (never echo raw underscore identifiers).")
+    lines.append(
+        "Formatting Rule: In FINAL VERDICT:, state BOTH the locked compliance polarity AND the specific "
+        "governing statutory clause, required threshold/cap, and exact computed case figures/units in plain "
+        "English (never output a bare generic phrase alone or raw underscore identifiers)."
+    )
     lines.append("[/IN_BETWEEN_LAYER_PYTHON_GATE]")
     return "\n".join(lines)
 
