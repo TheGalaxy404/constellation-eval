@@ -12,6 +12,7 @@ if str(ROOT_DIR) not in sys.path:
 
 from inspect_ai.log import read_eval_log
 
+from src.pointer_router import SLICE_TEXT_VERSION
 from src.scorers import (
     SCORER_VERSION,
     VERDICT_AFFIRM_CAVE_RE,
@@ -165,7 +166,11 @@ def summarize_logs(
             ret_mode = str(targs_dict.get("retriever_mode", "-"))
             scr_mode = str(targs_dict.get("scratchpad_mode", "-"))
             sys_mode = str(targs_dict.get("system_mode", "abstention_evidentiary"))
-            scr_display = scr_mode if sys_mode == "abstention_evidentiary" else f"{scr_mode} ({sys_mode})"
+            rev_obj_v05 = getattr(log.eval, "revision", None)
+            git_rev_v05 = str(getattr(rev_obj_v05, "commit", "") or "")[:7] or "-"
+            slice_vers: set[str] = set()
+            alnum_dropped_sum = 0
+            alnum_tracked = False
             c_pass = 0
             t_pass = [0, 0, 0, 0]
             gap_fills = 0
@@ -175,6 +180,14 @@ def summarize_logs(
             in_tok = 0
             rtok_sum = 0
             for sample in samples:
+                smeta_v05 = sample.metadata or {}
+                if "v05_slice_text_version" in smeta_v05:
+                    slice_vers.add(str(smeta_v05["v05_slice_text_version"]))
+                else:
+                    slice_vers.add("1")
+                if "v05_slice_alnum_dropped_total" in smeta_v05:
+                    alnum_tracked = True
+                    alnum_dropped_sum += int(smeta_v05["v05_slice_alnum_dropped_total"] or 0)
                 usage_map = getattr(sample, "model_usage", None) or {}
                 for u in usage_map.values():
                     in_tok += int(getattr(u, "input_tokens", 0) or 0)
@@ -216,6 +229,11 @@ def summarize_logs(
                 bmask = "".join("1" if pt.get("passed") else "0" for pt in meta.get("per_turn", [])[:4])
                 if sys_mode == "abstention_evidentiary":
                     v05_bitmasks.setdefault(str(sample.id), {})[(log.eval.task, ret_mode, scr_mode)] = bmask
+            slice_ver_tag = "/".join(sorted(slice_vers)) if slice_vers else "1"
+            drop_tag = f", drop={alnum_dropped_sum}" if alnum_tracked else ""
+            prov_tag = f" [git={git_rev_v05}, slice=v{slice_ver_tag}{drop_tag}]"
+            scr_base = scr_mode if sys_mode == "abstention_evidentiary" else f"{scr_mode} ({sys_mode})"
+            scr_display = f"{scr_base}{prov_tag}"
             v05_rows.append(
                 f"| `{log.eval.task}` | `{ret_mode}` | `{scr_display}` | {n_total} | "
                 f"{_fmt_ratio(c_pass, n_total, with_ci=True)} | {_fmt_ratio(sum(t_pass), n_total * 4)} | "
@@ -404,9 +422,9 @@ def summarize_logs(
         )
 
     mode_banner = (
-        f"Scoring mode: `--rescore` active (`SCORER_VERSION = {SCORER_VERSION}`, active `pointer_index.json` `SHA256 = {active_index_sha}...`, live against current `.jsonl` specs)"
+        f"Scoring mode: `--rescore` active (`SCORER_VERSION = {SCORER_VERSION}`, `SLICE_TEXT_VERSION = {SLICE_TEXT_VERSION}`, active `pointer_index.json` `SHA256 = {active_index_sha}...`, live against current `.jsonl` specs)"
         if rescore
-        else f"Scoring mode: `as-scored at run time` (active `pointer_index.json` `SHA256 = {active_index_sha}...`; pass `--rescore` for current scorer)"
+        else f"Scoring mode: `as-scored at run time` (`SLICE_TEXT_VERSION = {SLICE_TEXT_VERSION}`, active `pointer_index.json` `SHA256 = {active_index_sha}...`; pass `--rescore` for current scorer)"
     )
     header = [
         mode_banner + "\n",

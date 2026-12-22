@@ -8,7 +8,7 @@ from inspect_ai.model import ChatMessageAssistant, ChatMessageSystem, ChatMessag
 from inspect_ai.solver import Generate, TaskState, solver
 
 from src.corpus import get_corpus_for_sample
-from src.pointer_router import VALID_RETRIEVER_MODES, retrieve_slice
+from src.pointer_router import SLICE_TEXT_VERSION, VALID_RETRIEVER_MODES, retrieve_slice
 
 VERDICT_SYSTEM_PROMPT = (
     "After explaining your reasoning concisely, end every response with a single "
@@ -68,6 +68,7 @@ def _extract_turn_telemetry(
     node_ids: list[str],
     gen_wall_ms: float,
     kv_prefix_invalidated: bool,
+    slice_alnum_dropped: int = 0,
 ) -> dict[str, Any]:
     """Record prompt_eval KV rebuild telemetry separately from <2 ms CPU pointer routing."""
     usage = getattr(state.output, "usage", None)
@@ -87,6 +88,7 @@ def _extract_turn_telemetry(
         "retriever_mode": retriever_mode,
         "loaded_nodes": list(node_ids),
         "slice_approx_tokens": slice_approx_tokens,
+        "slice_alnum_dropped": int(slice_alnum_dropped),
         "router_latency_ms": round(router_latency_ms, 3),
         "gen_wall_ms": round(gen_wall_ms, 2),
         "prompt_eval_ms": round(prompt_eval_ms, 2),
@@ -222,6 +224,7 @@ def v05_interleaved_solver(
                     node_ids=ret.node_ids,
                     gen_wall_ms=gen_wall_ms,
                     kv_prefix_invalidated=prior_evicted,
+                    slice_alnum_dropped=ret.slice_alnum_dropped,
                 )
             )
 
@@ -250,6 +253,10 @@ def v05_interleaved_solver(
         state.metadata["v05_turn_telemetry"] = turn_telemetry
         state.metadata["v05_retriever_mode"] = retriever_mode
         state.metadata["v05_scratchpad_mode"] = scratchpad_mode
+        state.metadata["v05_slice_text_version"] = SLICE_TEXT_VERSION
+        state.metadata["v05_slice_alnum_dropped_total"] = sum(
+            int(t.get("slice_alnum_dropped", 0)) for t in turn_telemetry
+        )
         return state
 
     return solve

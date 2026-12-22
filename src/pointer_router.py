@@ -13,6 +13,7 @@ import json
 import math
 import re
 import time
+import unicodedata
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -22,6 +23,7 @@ ROOT_DIR = Path(__file__).resolve().parent.parent
 DEFAULT_INDEX_PATH = ROOT_DIR / "corpus_pdfs" / "pointer_index.json"
 
 MAX_PAGES_PER_DOC = 138
+SLICE_TEXT_VERSION = "2"  # v1: raw ASCII ignore strip; v2: 6-stage Unicode-safe normalizer
 VALID_RETRIEVER_MODES = ("unfiltered_topk", "domain_topk", "pointer_1hop", "closed_book")
 
 TOKEN_RE = re.compile(r"[a-z0-9]{2,}")
@@ -38,26 +40,305 @@ def tokenize_query(text: str) -> list[str]:
     return [t for t in TOKEN_RE.findall(text.lower()) if t not in STOPWORDS]
 
 
+_SUPERSCRIPT_MAP: dict[str, str] = {
+    "\u2070": "0",
+    "\u00b9": "1",
+    "\u00b2": "2",
+    "\u00b3": "3",
+    "\u2074": "4",
+    "\u2075": "5",
+    "\u2076": "6",
+    "\u2077": "7",
+    "\u2078": "8",
+    "\u2079": "9",
+    "\u207a": "+",
+    "\u207b": "-",
+    "\u207c": "=",
+    "\u207d": "(",
+    "\u207e": ")",
+    "\u2071": "i",
+    "\u207f": "n",
+}
+_SUBSCRIPT_MAP: dict[str, str] = {
+    "\u2080": "0",
+    "\u2081": "1",
+    "\u2082": "2",
+    "\u2083": "3",
+    "\u2084": "4",
+    "\u2085": "5",
+    "\u2086": "6",
+    "\u2087": "7",
+    "\u2088": "8",
+    "\u2089": "9",
+    "\u208a": "+",
+    "\u208b": "-",
+    "\u208c": "=",
+    "\u208d": "(",
+    "\u208e": ")",
+    "\u2090": "a",
+    "\u2091": "e",
+    "\u2092": "o",
+    "\u2093": "x",
+    "\u2095": "h",
+    "\u2096": "k",
+    "\u2097": "l",
+    "\u2098": "m",
+    "\u2099": "n",
+    "\u209a": "p",
+    "\u209b": "s",
+    "\u209c": "t",
+}
+_VULGAR_FRACTION_MAP: dict[str, str] = {
+    "\u00bc": "1/4",
+    "\u00bd": "1/2",
+    "\u00be": "3/4",
+    "\u2150": "1/7",
+    "\u2151": "1/9",
+    "\u2152": "1/10",
+    "\u2153": "1/3",
+    "\u2154": "2/3",
+    "\u2155": "1/5",
+    "\u2156": "2/5",
+    "\u2157": "3/5",
+    "\u2158": "4/5",
+    "\u2159": "1/6",
+    "\u215a": "5/6",
+    "\u215b": "1/8",
+    "\u215c": "3/8",
+    "\u215d": "5/8",
+    "\u215e": "7/8",
+}
+_SUPERSCRIPT_RE = re.compile("[" + "".join(re.escape(k) for k in _SUPERSCRIPT_MAP) + "]+")
+_SUBSCRIPT_RE = re.compile("[" + "".join(re.escape(k) for k in _SUBSCRIPT_MAP) + "]+")
+_VULGAR_FRACTION_RE = re.compile("[" + "".join(re.escape(k) for k in _VULGAR_FRACTION_MAP) + "]")
+
+_WORD_SAFE_SYMBOL_MAP: dict[str, str] = {
+    # Greek uppercase
+    "\u0391": "Alpha",
+    "\u0392": "Beta",
+    "\u0393": "Gamma",
+    "\u0394": "Delta",
+    "\u0395": "Epsilon",
+    "\u0396": "Zeta",
+    "\u0397": "Eta",
+    "\u0398": "Theta",
+    "\u0399": "Iota",
+    "\u039a": "Kappa",
+    "\u039b": "Lambda",
+    "\u039c": "Mu",
+    "\u039d": "Nu",
+    "\u039e": "Xi",
+    "\u039f": "Omicron",
+    "\u03a0": "Pi",
+    "\u03a1": "Rho",
+    "\u03a3": "Sigma",
+    "\u03a4": "Tau",
+    "\u03a5": "Upsilon",
+    "\u03a6": "Phi",
+    "\u03a7": "Chi",
+    "\u03a8": "Psi",
+    "\u03a9": "Omega",
+    # Greek lowercase + math variants
+    "\u03b1": "alpha",
+    "\u03b2": "beta",
+    "\u03b3": "gamma",
+    "\u03b4": "delta",
+    "\u03b5": "epsilon",
+    "\u03b6": "zeta",
+    "\u03b7": "eta",
+    "\u03b8": "theta",
+    "\u03b9": "iota",
+    "\u03ba": "kappa",
+    "\u03bb": "lambda",
+    "\u03bc": "mu",
+    "\u03bd": "nu",
+    "\u03be": "xi",
+    "\u03bf": "omicron",
+    "\u03c0": "pi",
+    "\u03c1": "rho",
+    "\u03c2": "sigma",
+    "\u03c3": "sigma",
+    "\u03c4": "tau",
+    "\u03c5": "upsilon",
+    "\u03c6": "phi",
+    "\u03c7": "chi",
+    "\u03c8": "psi",
+    "\u03c9": "omega",
+    "\u03d1": "theta",
+    "\u03d5": "phi",
+    "\u03d6": "pi",
+    "\u03f0": "kappa",
+    "\u03f1": "rho",
+    "\u03f5": "epsilon",
+    # Physics / NIST PDF glyph variants (post-NFKC)
+    "\u0127": "hbar",
+    "\u04e8": "Theta",
+    "\u0138": "kappa",
+    # Named math operators
+    "\u2218": "circ",
+    "\u221e": "inf",
+    "\u221a": "sqrt",
+    "\u2206": "Delta",
+    "\u2202": "partial",
+    "\u2211": "sum",
+    "\u222b": "int",
+}
+_WORD_SAFE_SYMBOL_RE = re.compile("[" + "".join(re.escape(k) for k in _WORD_SAFE_SYMBOL_MAP) + "]")
+
+_OPERATOR_AND_LATIN_TRANSLATE = str.maketrans(
+    {
+        # Existing punctuation / currency / degree replacements
+        "\u2014": "--",
+        "\u2013": "-",
+        "\u2010": "-",
+        "\u2011": "-",
+        "\u2212": "-",
+        "\uff0d": "-",
+        "\u2018": "'",
+        "\u2019": "'",
+        "\u2032": "'",
+        "\u2033": "''",
+        "\u201c": '"',
+        "\u201d": '"',
+        "\u00a3": "GBP ",
+        "\u00a0": " ",
+        "\u2022": "*",
+        "\u00b0": " deg ",
+        "\u00a7": "sec. ",
+        "\u00a9": "(c)",
+        # FIPS 203 & general math operators
+        "\u2016": "||",
+        "\u2225": "||",
+        "\u2236": ":",
+        "\u2190": "<-",
+        "\u2192": "->",
+        "\u2194": "<->",
+        "\u21d2": "=>",
+        "\u21d4": "<=>",
+        "\u2208": " in ",
+        "\u2209": " not in ",
+        "\u2264": "<=",
+        "\u2265": ">=",
+        "\u2260": "!=",
+        "\u2248": "~=",
+        "\u2261": "==",
+        "\u00b1": "+/-",
+        "\u2213": "-/+",
+        "\u00d7": "x",
+        "\u22c5": "*",
+        "\u2217": "*",
+        "\u00b7": "*",
+        "\u2308": "ceil(",
+        "\u2309": ")",
+        "\u230a": "floor(",
+        "\u230b": ")",
+        "\u25b7": "// ",
+        "\u27e8": "<",
+        "\u27e9": ">",
+        # Standalone PDF diacritic modifiers
+        "\u02c6": "^",
+        "\u02c7": "",
+        "\u00b4": "",
+        "\u00af": "",
+        # Non-decomposing Latin letters (not split by NFKD)
+        "\u0131": "i",
+        "\u00f8": "o",
+        "\u00d8": "O",
+        "\u00df": "ss",
+        "\u00e6": "ae",
+        "\u00c6": "AE",
+        "\u0153": "oe",
+        "\u0152": "OE",
+        "\u0142": "l",
+        "\u0141": "L",
+        "\u0111": "d",
+        "\u0110": "D",
+        "\u00f0": "d",
+        "\u00d0": "D",
+        "\u00fe": "th",
+        "\u00de": "Th",
+    }
+)
+
+
+def _expand_word_safe_symbols(text: str) -> str:
+    """Replace Greek & named math symbols, padding spaces only next to alphanumeric chars."""
+    parts: list[str] = []
+    last = 0
+    n = len(text)
+    for m in _WORD_SAFE_SYMBOL_RE.finditer(text):
+        start, end = m.span()
+        if start > last:
+            parts.append(text[last:start])
+        name = _WORD_SAFE_SYMBOL_MAP[m.group(0)]
+        need_left = bool(parts and parts[-1] and parts[-1][-1].isalnum())
+        need_right = bool(end < n and text[end].isalnum())
+        parts.append((" " if need_left else "") + name + (" " if need_right else ""))
+        last = end
+    if last == 0:
+        return text
+    if last < n:
+        parts.append(text[last:])
+    return "".join(parts)
+
+
+def ascii_clean_slice_with_stats(text: str) -> tuple[str, int]:
+    """6-stage Unicode-safe PDF slice cleaner returning (clean_ascii, alnum_dropped).
+
+    Order (prevents NFKC numeric corruption on SI units / fractions):
+      1. Pre-map superscript runs (^), subscript runs (_), U+2044 (/), vulgar fractions, and U+00BA (deg).
+      2. NFKC normalize (math-alphanumeric U+1D400-1D7FF -> ASCII Latin & standard Greek).
+      3. Word-safe Greek & named symbol expansion (pad spaces only adjacent to alnum).
+      4. Math operators, PDF punctuation, and non-decomposing Latin letters.
+      5. NFKD + drop combining marks (accents folded: resume, not rsum).
+      6. Count residual dropped L/N codepoints and encode clean 7-bit ASCII.
+    """
+    if not text or text.isascii():
+        return text, 0
+
+    # Stage 1: pre-map before NFKC so 10^3 != 103, 1/2 != 12, m^2 != m2, 20 deg C != 20 oC
+    out = _SUPERSCRIPT_RE.sub(lambda m: "^" + "".join(_SUPERSCRIPT_MAP[c] for c in m.group(0)), text)
+    out = _SUBSCRIPT_RE.sub(lambda m: "_" + "".join(_SUBSCRIPT_MAP[c] for c in m.group(0)), out)
+    out = out.replace("\u2044", "/").replace("\u00ba", " deg ")
+    if _VULGAR_FRACTION_RE.search(out):
+        parts: list[str] = []
+        last = 0
+        for m in _VULGAR_FRACTION_RE.finditer(out):
+            s, e = m.span()
+            if s > last:
+                parts.append(out[last:s])
+            frac = _VULGAR_FRACTION_MAP[m.group(0)]
+            pad_left = " " if (parts and parts[-1] and parts[-1][-1].isdigit()) else ""
+            parts.append(pad_left + frac)
+            last = e
+        if last < len(out):
+            parts.append(out[last:])
+        out = "".join(parts)
+
+    # Stage 2: NFKC (collapses math italic/bold/double-struck Latin & Greek variants)
+    out = unicodedata.normalize("NFKC", out)
+
+    # Stage 3: word-safe Greek & named symbols
+    out = _expand_word_safe_symbols(out)
+
+    # Stage 4: math operators, typography, and non-decomposing Latin
+    out = out.translate(_OPERATOR_AND_LATIN_TRANSLATE)
+
+    # Stage 5: NFKD accent folding (drop combining marks Mn)
+    if not out.isascii():
+        out = "".join(ch for ch in unicodedata.normalize("NFKD", out) if unicodedata.category(ch) != "Mn")
+
+    # Stage 6: count any residual dropped L/N chars and encode strict 7-bit ASCII
+    if out.isascii():
+        return out, 0
+    dropped = sum(1 for ch in out if ord(ch) > 127 and unicodedata.category(ch)[0] in ("L", "N"))
+    return out.encode("ascii", errors="ignore").decode("ascii"), dropped
+
+
 def ascii_clean_slice(text: str) -> str:
-    """Normalize PDF Unicode punctuation into clean 7-bit ASCII for model prompts."""
-    repl = (
-        ("\u2014", "--"),
-        ("\u2013", "-"),
-        ("\u2212", "-"),
-        ("\u2018", "'"),
-        ("\u2019", "'"),
-        ("\u201c", '"'),
-        ("\u201d", '"'),
-        ("\u00a3", "GBP "),
-        ("\u00a0", " "),
-        ("\u2022", "*"),
-        ("\u00b0", " deg "),
-        ("\u00ba", " deg "),
-    )
-    out = text
-    for src, dst in repl:
-        out = out.replace(src, dst)
-    return out.encode("ascii", errors="ignore").decode("ascii")
+    """Normalize PDF Unicode text into clean 7-bit ASCII without stripping math/accent letters."""
+    cleaned, _ = ascii_clean_slice_with_stats(text)
+    return cleaned
 
 
 def build_provenance_scope_tag(loaded_pages: list[dict[str, Any]], max_pages_cap: int = MAX_PAGES_PER_DOC) -> str:
@@ -120,6 +401,8 @@ class RetrievalResult:
     provenance_scope_tag: str
     formatted_context: str
     pages: list[dict[str, Any]] = field(default_factory=list)
+    slice_alnum_dropped: int = 0
+    slice_text_version: str = SLICE_TEXT_VERSION
 
 
 class PointerIndexCache:
@@ -325,11 +608,14 @@ class PointerIndexCache:
         pages = [p for _, p in picked]
         scope_tag = build_provenance_scope_tag(pages, self.max_pages_cap)
         blocks = [f"[LOADED_CORPUS_SLICE | retriever={mode} | {scope_tag}]"]
+        alnum_dropped_total = 0
         for why, p in picked:
             sec = p.get("active_section") or f"page:{p['page']}"
+            clean_txt, dropped = ascii_clean_slice_with_stats(p["text"])
+            alnum_dropped_total += dropped
             blocks.append(
                 f"--- NODE {p['node_id']} ({p['title']} | {sec} | {why}) ---\n"
-                f"{ascii_clean_slice(p['text'])}"
+                f"{clean_txt}"
             )
         blocks.append("[/LOADED_CORPUS_SLICE]")
         formatted = "\n\n".join(blocks)
@@ -346,6 +632,8 @@ class PointerIndexCache:
             provenance_scope_tag=scope_tag,
             formatted_context=formatted,
             pages=pages,
+            slice_alnum_dropped=alnum_dropped_total,
+            slice_text_version=SLICE_TEXT_VERSION,
         )
 
 

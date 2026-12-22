@@ -34,7 +34,14 @@ from src.in_between_layer import (
     verify_quote_grounding,
 )
 from src.corpus import get_corpus_for_sample
-from src.pointer_router import get_pointer_cache, retrieve_slice
+from src.pointer_router import (
+    DEFAULT_INDEX_PATH,
+    SLICE_TEXT_VERSION,
+    ascii_clean_slice,
+    ascii_clean_slice_with_stats,
+    get_pointer_cache,
+    retrieve_slice,
+)
 from src.scorers import evaluate_v05_chain
 from src.solvers import v05_interleaved_solver
 from src.tasks import in_between_drift_eval, v05_lite_eval, v05_pointer_abstention_eval
@@ -1182,6 +1189,73 @@ class TestInBetweenLayerA3(unittest.TestCase):
         self.assertEqual(dec.downgraded_quotes, [])
         scope_pre = next(p for p in dec.exemption_results[0].preconditions if p.precondition_id == "REG_21_SCOPE")
         self.assertEqual(scope_pre.provenance_tag, "MODEL_LAW_INFORMATIONAL")
+
+
+class TestSliceTextCleanerV2(unittest.TestCase):
+    def test_slice_cleaner_v2_prevents_nfkc_numeric_corruption_and_preserves_fips203(self) -> None:
+        self.assertEqual(SLICE_TEXT_VERSION, "2")
+        cases = (
+            ("10\u00b3 m", "10^3 m"),
+            ("s\u207b\u00b9", "s^-1"),
+            ("m\u00b2", "m^2"),
+            ("\u00bd", "1/2"),
+            ("2\u00bd", "2 1/2"),
+            ("1\u20442", "1/2"),
+            ("x\u2081", "x_1"),
+            ("r\u00e9sum\u00e9", "resume"),
+            ("20 \u00baC", "20  deg C"),
+            ("\u210f\u03c9p", "hbar omega p"),
+            ("\u00b5kg", "mu kg"),
+            ("4\u03c0", "4 pi"),
+            (
+                "3: \U0001d70c \u2190 ekPKE[384\U0001d458 \u2236 384\U0001d458 + 32]",
+                "3: rho <- ekPKE[384k : 384k + 32]",
+            ),
+            (
+                "6: \U0001d400[\U0001d456,\U0001d457] \u2190 SampleNTT(\U0001d70c\u2016\U0001d457\u2016\U0001d456)",
+                "6: A[i,j] <- SampleNTT(rho||j||i)",
+            ),
+        )
+        for raw, expected in cases:
+            cleaned, dropped = ascii_clean_slice_with_stats(raw)
+            self.assertEqual(cleaned, expected, f"Failed on {raw!r}")
+            self.assertEqual(dropped, 0, f"Unexpected dropped L/N on {raw!r}")
+            self.assertEqual(ascii_clean_slice(raw), expected)
+
+    def test_slice_cleaner_v2_counts_residual_dropped_alnum_chars(self) -> None:
+        # Unmapped CJK/Cyrillic letters must be counted; private-use symbol U+F077 is not L/N
+        cleaned, dropped = ascii_clean_slice_with_stats("alpha \u4e2d\u0416 \uf077 beta")
+        self.assertTrue(cleaned.isascii())
+        self.assertEqual(dropped, 2)
+        self.assertIn("alpha", cleaned)
+        self.assertIn("beta", cleaned)
+
+    def test_slice_cleaner_v2_zero_alnum_drops_across_full_2674_page_corpus(self) -> None:
+        if not DEFAULT_INDEX_PATH.exists():
+            self.skipTest("Built pointer_index.json not present in this checkout")
+        idx = json.loads(DEFAULT_INDEX_PATH.read_text(encoding="utf-8"))
+        pages = idx["pages"]
+        self.assertGreaterEqual(len(pages), 2674)
+        total_dropped = 0
+        for p in pages:
+            cleaned, dropped = ascii_clean_slice_with_stats(p["text"])
+            self.assertTrue(cleaned.isascii(), f"Non-ASCII output on {p['node_id']}")
+            total_dropped += dropped
+        self.assertEqual(total_dropped, 0)
+
+        # Verify live retrieval on V05-SCI-03 preserves both FIPS 203 expressions with 0 drops
+        ret = retrieve_slice(
+            "In NIST FIPS 203 (ML-KEM, Algorithm 14 K-PKE.Encrypt), which byte slice of ekPKE "
+            "contains the 32-byte public seed rho, and in what order are indices i and j concatenated in SampleNTT?",
+            mode="pointer_1hop",
+            budget_tokens=2050,
+        )
+        self.assertEqual(ret.slice_text_version, SLICE_TEXT_VERSION)
+        self.assertEqual(ret.slice_alnum_dropped, 0)
+        self.assertIn("SCI_NIST_FIPS203#p39", ret.node_ids)
+        self.assertIn("SCI_NIST_FIPS203#p32", ret.node_ids)
+        self.assertIn("ekPKE[384k : 384k + 32]", ret.formatted_context)
+        self.assertIn("SampleNTT(rho||j||i)", ret.formatted_context)
 
 
 if __name__ == "__main__":
