@@ -322,7 +322,8 @@ class TestInBetweenLayerA3(unittest.TestCase):
         self.assertEqual(dec_t2.authorized_exemption_id, "WTR_REG_21B_AND_REG_24")
         self.assertEqual(dec_t2.downgraded_quotes, [])
         pkt = format_gate_packet(dec_t2)
-        self.assertIn("Authoritative Gate Verdict: COMPLIANT_VIA_EXEMPTION", pkt)
+        self.assertIn("Authoritative Gate Ruling: Compliant (authorised statutory exemption)", pkt)
+        self.assertNotIn("COMPLIANT_VIA_EXEMPTION", pkt)
 
     def test_side_register_effective_date_supersession_vs_merge_conflict(self) -> None:
         reg = SideRegister()
@@ -1287,10 +1288,64 @@ class TestInBetweenLayerA3(unittest.TestCase):
         )
         self.assertEqual(dec.gate_verdict, "NON_COMPLIANT_BREACH")
         pkt = format_gate_packet(dec)
-        self.assertIn("Authoritative Gate Verdict: NON_COMPLIANT_BREACH", pkt)
+        self.assertIn("Authoritative Gate Ruling: Non-compliant (unlawful breach of default rule)", pkt)
+        self.assertNotIn("NON_COMPLIANT_BREACH", pkt)
+        self.assertIn("Non-compliant (breach):", pkt)
         self.assertIn("exact computed case figures", pkt)
         self.assertIn("governing statutory clause", pkt)
         self.assertNotIn("conclude Non-compliant (breach of default rule)", pkt)
+
+    def test_a3_v231_all_five_statutory_verdicts_render_plain_english_without_enum_leak(self) -> None:
+        from src.in_between_layer import GateDecision
+
+        statutory_verdicts = (
+            ("NON_COMPLIANT_BREACH", "Non-compliant (unlawful breach of default rule)"),
+            ("COMPLIANT_VIA_EXEMPTION", "Compliant (authorised statutory exemption)"),
+            ("COMPLIANT_BASE_RULE", "Compliant (base rule satisfied)"),
+            (
+                "NEEDS_INTAKE_CLARIFICATION",
+                "Needs intake clarification (unverified preconditions; do not assert compliance)",
+            ),
+            ("HALT_MERGE_CONFLICT", "Halt (contradictory statutory merge conflict)"),
+        )
+        all_raw_enums = tuple(v for v, _ in statutory_verdicts)
+        for verdict, expected_label in statutory_verdicts:
+            dec = GateDecision(
+                eval_mode="benchmark",
+                base_rule_id="WTR_1998_REG_10",
+                base_rule_satisfied="FALSE" if verdict != "COMPLIANT_BASE_RULE" else "TRUE",
+                exemption_results=[],
+                merge_conflicts=[],
+                gate_verdict=verdict,  # type: ignore[arg-type]
+                authorized_exemption_id=None,
+                intake_questions=[],
+                downgraded_quotes=[],
+                audit_directive="Test directive.",
+            )
+            self.assertEqual(dec.gate_verdict, verdict)
+            pkt = format_gate_packet(dec)
+            self.assertTrue(pkt.isascii(), f"Non-ASCII in packet for {verdict}")
+            self.assertIn(f"Authoritative Gate Ruling: {expected_label}", pkt)
+            for raw_enum in all_raw_enums:
+                self.assertNotIn(raw_enum, pkt)
+
+        # SCALAR_UNCOVERED branch remains byte-for-byte compatible with 740f8d2 (A3-v2.3)
+        dec_scalar = GateDecision(
+            eval_mode="benchmark",
+            base_rule_id="CONTINUITY_EQUATION",
+            base_rule_satisfied="UNKNOWN",
+            exemption_results=[],
+            merge_conflicts=[],
+            gate_verdict="SCALAR_UNCOVERED",
+            authorized_exemption_id=None,
+            intake_questions=[],
+            downgraded_quotes=[],
+            audit_directive="Scalar test directive.",
+            registry_uncovered=True,
+        )
+        pkt_scalar = format_gate_packet(dec_scalar)
+        self.assertIn("Authoritative Gate Verdict: SCALAR_UNCOVERED", pkt_scalar)
+        self.assertIn("Registry Status: REGISTRY_UNCOVERED", pkt_scalar)
 
     def test_a3_v23_scalar_uncovered_mock_solver_end_to_end(self) -> None:
         t1_json = json.dumps(

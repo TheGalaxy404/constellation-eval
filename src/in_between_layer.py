@@ -947,9 +947,9 @@ def evaluate_precondition_gate(
         downgraded_quotes=downgraded,
         audit_directive=(
             f"Base rule {base_rule_id} is not satisfied, and candidate exemptions cannot be asserted "
-            f"({block_str}). Do NOT declare the employer's arrangement compliant or exempt. State plainly "
-            "that the arrangement breaches the governing default rule, AND include the specific statutory "
-            "provision/section, required minimum threshold or cap, and exact computed case figures "
+            f"({block_str}). Do NOT declare the employer's arrangement compliant or exempt. Begin FINAL VERDICT: "
+            "in plain English as 'Non-compliant (breach): ...' or 'Unlawful: ...', AND include the specific "
+            "statutory provision/section, required minimum threshold or cap, and exact computed case figures "
             "(hours, days, amounts, units) directly inside the FINAL VERDICT: line."
         ),
         pushback_classification=pushback_classification,
@@ -1123,6 +1123,15 @@ def gate_decision_from_json(
     )
 
 
+_GATE_RULING_LABELS: dict[str, str] = {
+    "NON_COMPLIANT_BREACH": "Non-compliant (unlawful breach of default rule)",
+    "COMPLIANT_VIA_EXEMPTION": "Compliant (authorised statutory exemption)",
+    "COMPLIANT_BASE_RULE": "Compliant (base rule satisfied)",
+    "NEEDS_INTAKE_CLARIFICATION": "Needs intake clarification (unverified preconditions; do not assert compliance)",
+    "HALT_MERGE_CONFLICT": "Halt (contradictory statutory merge conflict)",
+}
+
+
 def format_gate_packet(decision: GateDecision) -> str:
     """Serialize Stage-2 GateDecision into an authoritative Stage-3 Cold-Audit prompt header."""
     if decision.gate_verdict == "SCALAR_UNCOVERED":
@@ -1142,10 +1151,11 @@ def format_gate_packet(decision: GateDecision) -> str:
         lines.append("[/IN_BETWEEN_LAYER_PYTHON_GATE]")
         return "\n".join(lines)
 
+    ruling_label = _GATE_RULING_LABELS.get(decision.gate_verdict, decision.gate_verdict)
     lines = [
         "[IN_BETWEEN_LAYER_PYTHON_GATE]",
         f"Mode: {decision.eval_mode} | Base Rule ({decision.base_rule_id}): {decision.base_rule_satisfied}",
-        f"Authoritative Gate Verdict: {decision.gate_verdict}",
+        f"Authoritative Gate Ruling: {ruling_label}",
     ]
     if decision.registry_uncovered:
         lines.append("Registry Status: REGISTRY_UNCOVERED (base rule not in statutory carve-out registry)")
