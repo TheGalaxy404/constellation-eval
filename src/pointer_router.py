@@ -23,7 +23,7 @@ ROOT_DIR = Path(__file__).resolve().parent.parent
 DEFAULT_INDEX_PATH = ROOT_DIR / "corpus_pdfs" / "pointer_index.json"
 
 MAX_PAGES_PER_DOC = 138
-SLICE_TEXT_VERSION = "2"  # v1: raw ASCII ignore strip; v2: 6-stage Unicode-safe normalizer
+SLICE_TEXT_VERSION = "2.1"  # v1: raw ASCII strip; v2: 6-stage Unicode-safe; v2.1: header/title clean + post-NFKC U+2044
 VALID_RETRIEVER_MODES = ("unfiltered_topk", "domain_topk", "pointer_1hop", "closed_book")
 
 TOKEN_RE = re.compile(r"[a-z0-9]{2,}")
@@ -228,6 +228,7 @@ _OPERATOR_AND_LATIN_TRANSLATE = str.maketrans(
         "\u22c5": "*",
         "\u2217": "*",
         "\u00b7": "*",
+        "\u2044": "/",
         "\u2308": "ceil(",
         "\u2309": ")",
         "\u230a": "floor(",
@@ -606,15 +607,17 @@ class PointerIndexCache:
                     _chase_top_exception(p, max_hops=1)
 
         pages = [p for _, p in picked]
-        scope_tag = build_provenance_scope_tag(pages, self.max_pages_cap)
+        scope_tag = ascii_clean_slice(build_provenance_scope_tag(pages, self.max_pages_cap))
         blocks = [f"[LOADED_CORPUS_SLICE | retriever={mode} | {scope_tag}]"]
         alnum_dropped_total = 0
         for why, p in picked:
-            sec = p.get("active_section") or f"page:{p['page']}"
+            sec = ascii_clean_slice(str(p.get("active_section") or f"page:{p['page']}"))
+            clean_title, title_dropped = ascii_clean_slice_with_stats(str(p.get("title") or ""))
+            clean_why = ascii_clean_slice(str(why))
             clean_txt, dropped = ascii_clean_slice_with_stats(p["text"])
-            alnum_dropped_total += dropped
+            alnum_dropped_total += dropped + title_dropped
             blocks.append(
-                f"--- NODE {p['node_id']} ({p['title']} | {sec} | {why}) ---\n"
+                f"--- NODE {p['node_id']} ({clean_title} | {sec} | {clean_why}) ---\n"
                 f"{clean_txt}"
             )
         blocks.append("[/LOADED_CORPUS_SLICE]")

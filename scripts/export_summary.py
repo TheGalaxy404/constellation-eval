@@ -99,7 +99,19 @@ def summarize_logs(
             log = read_eval_log(str(lf))
             solver_name = log.plan.steps[0].solver if log.plan and log.plan.steps else "unknown"
             targs = tuple(sorted((log.eval.task_args or {}).items()))
-            key = (log.eval.task, log.eval.model, solver_name, targs)
+            samples_for_key = log.samples or []
+            n_for_key = len(samples_for_key)
+            if log.eval.task in ("v05_pointer_abstention_eval", "v05_lite_eval"):
+                svs = sorted(
+                    {
+                        str((s.metadata or {}).get("v05_slice_text_version", "1"))
+                        for s in samples_for_key
+                    }
+                )
+                slice_key = "/".join(svs) if svs else "1"
+            else:
+                slice_key = "-"
+            key = (log.eval.task, log.eval.model, solver_name, targs, slice_key, n_for_key)
             latest_by_key[key] = (lf.name, log, solver_name)
         selected_logs = list(latest_by_key.values())
 

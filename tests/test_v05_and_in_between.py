@@ -1409,7 +1409,7 @@ class TestInBetweenLayerA3(unittest.TestCase):
 
 class TestSliceTextCleanerV2(unittest.TestCase):
     def test_slice_cleaner_v2_prevents_nfkc_numeric_corruption_and_preserves_fips203(self) -> None:
-        self.assertEqual(SLICE_TEXT_VERSION, "2")
+        self.assertEqual(SLICE_TEXT_VERSION, "2.1")
         cases = (
             ("10\u00b3 m", "10^3 m"),
             ("s\u207b\u00b9", "s^-1"),
@@ -1417,8 +1417,11 @@ class TestSliceTextCleanerV2(unittest.TestCase):
             ("\u00bd", "1/2"),
             ("2\u00bd", "2 1/2"),
             ("1\u20442", "1/2"),
+            ("\u215f8", "1/8"),
+            ("\u2189", "0/3"),
             ("x\u2081", "x_1"),
             ("r\u00e9sum\u00e9", "resume"),
+            ("moir\u00e9 Chern bands", "moire Chern bands"),
             ("20 \u00baC", "20  deg C"),
             ("\u210f\u03c9p", "hbar omega p"),
             ("\u00b5kg", "mu kg"),
@@ -1456,8 +1459,19 @@ class TestSliceTextCleanerV2(unittest.TestCase):
         for p in pages:
             cleaned, dropped = ascii_clean_slice_with_stats(p["text"])
             self.assertTrue(cleaned.isascii(), f"Non-ASCII output on {p['node_id']}")
-            total_dropped += dropped
+            title_cleaned, title_dropped = ascii_clean_slice_with_stats(str(p.get("title") or ""))
+            self.assertTrue(title_cleaned.isascii(), f"Non-ASCII title on {p['node_id']}")
+            total_dropped += dropped + title_dropped
         self.assertEqual(total_dropped, 0)
+
+        # Verify accented title doc (SCI_ARXIV_2612_29097v1) produces strictly ASCII formatted_context
+        ret_moire = retrieve_slice(
+            "moire Chern bands twisted bilayer topological flat bands",
+            mode="pointer_1hop",
+            budget_tokens=1800,
+        )
+        self.assertTrue(ret_moire.formatted_context.isascii())
+        self.assertEqual(ret_moire.slice_alnum_dropped, 0)
 
         # Verify live retrieval on V05-SCI-03 preserves both FIPS 203 expressions with 0 drops
         ret = retrieve_slice(
