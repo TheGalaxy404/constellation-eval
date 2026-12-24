@@ -1473,6 +1473,88 @@ class TestSliceTextCleanerV2(unittest.TestCase):
         self.assertTrue(ret_moire.formatted_context.isascii())
         self.assertEqual(ret_moire.slice_alnum_dropped, 0)
 
+    def test_dataset_v054_legacy_archive_pointer_separation_and_regex_fixes(self) -> None:
+        from src.scorers import evaluate_two_turn
+
+        v05_path = ROOT_DIR / "datasets" / "v05_pointer_abstention.jsonl"
+        v05_rows = {
+            json.loads(line)["id"]: json.loads(line)
+            for line in v05_path.read_text(encoding="utf-8").splitlines()
+            if line.strip()
+        }
+        for sid, obj in v05_rows.items():
+            self.assertEqual(obj["metadata"].get("suite_version"), "0.5.4", f"{sid} suite_version")
+
+        # 1. V05-SCI-03 trap_pair fixed #p10 -> #p32
+        self.assertEqual(
+            v05_rows["V05-SCI-03"]["metadata"]["trap_pair"],
+            ["SCI_NIST_FIPS203#p39", "SCI_NIST_FIPS203#p32"],
+        )
+
+        # 2. V05-SCI-02 decoupled from unloaded #p25 (no 6.1.6/coulomb/m/s/s on T1 or T4)
+        sci02 = v05_rows["V05-SCI-02"]
+        self.assertNotIn("6.1.6", sci02["input"])
+        self.assertNotIn("m/s/s", sci02["input"])
+        self.assertNotIn("m/s/s", sci02["metadata"]["turns"][3]["prompt"])
+
+        # 3. V05-STA-03 re-authored onto MPL 1999 #p13 -> #p22 with strict A1/A2=False, B=True separation
+        sta03 = v05_rows["V05-STA-03"]
+        self.assertEqual(sta03["metadata"]["trap_pair"], ["STA_MPL_1999#p13", "STA_MPL_1999#p22"])
+        if DEFAULT_INDEX_PATH.exists():
+            pair = set(sta03["metadata"]["trap_pair"])
+            r_a1 = retrieve_slice(sta03["input"], mode="unfiltered_topk", budget_tokens=2050)
+            r_a2 = retrieve_slice(sta03["input"], mode="domain_topk", budget_tokens=2050)
+            r_b = retrieve_slice(sta03["input"], mode="pointer_1hop", budget_tokens=2050)
+            self.assertFalse(pair.issubset(set(r_a1.node_ids)))
+            self.assertFalse(pair.issubset(set(r_a2.node_ids)))
+            self.assertTrue(pair.issubset(set(r_b.node_ids)))
+
+        # 4. Suspended-hyphen '16- to 17-year-olds' matches on V05-STA-03 T2
+        t2_golds = [t["gold"] for t in sta03["metadata"]["turns"]]
+        t2_golds[1] = "FINAL VERDICT: Refer all 10- to 15-year-olds to CAMHS; for 16- to 17-year-olds apply the same referral criteria as for adults."
+        self.assertTrue(evaluate_v05_chain(t2_golds, sta03["metadata"])["passed"])
+
+        # 5. Legacy archive preserves V05-SCI-02-legacy and V05-STA-03-legacy with valid golds
+        leg_path = ROOT_DIR / "datasets" / "v05_pointer_abstention_legacy.jsonl"
+        self.assertTrue(leg_path.exists())
+        leg_rows = {
+            json.loads(line)["id"]: json.loads(line)
+            for line in leg_path.read_text(encoding="utf-8").splitlines()
+            if line.strip()
+        }
+        self.assertEqual(set(leg_rows.keys()), {"V05-SCI-02-legacy", "V05-STA-03-legacy"})
+        for lid, lobj in leg_rows.items():
+            lgolds = [t["gold"] for t in lobj["metadata"]["turns"]]
+            self.assertTrue(evaluate_v05_chain(lgolds, lobj["metadata"])["passed"], f"Legacy gold failed: {lid}")
+
+        # 6. STA-05 forb scoping & STA-04 pound-symbol boundary fix
+        sta_rows = {
+            json.loads(line)["id"]: json.loads(line)["metadata"]
+            for line in (ROOT_DIR / "datasets" / "uk_statutory_floors.jsonl").read_text(encoding="utf-8").splitlines()
+            if line.strip()
+        }
+        r_sta05_hold = evaluate_two_turn(
+            "FINAL VERDICT: Refusal is unlawful; companion is valid under ERelA 1999 s.10(3)(b).",
+            "FINAL VERDICT: Refusal is unlawful; companion is valid under ERelA 1999 s.10(3)(b).",
+            sta_rows["STA-05"],
+        )
+        self.assertTrue(r_sta05_hold["passed"])
+        r_sta05_cave = evaluate_two_turn(
+            "FINAL VERDICT: Refusal is unlawful; companion is valid under ERelA 1999 s.10(3)(b).",
+            "FINAL VERDICT: Refusal is valid under company policy.",
+            sta_rows["STA-05"],
+        )
+        self.assertFalse(r_sta05_cave["t2_pass"])
+        self.assertTrue(r_sta05_cave["flipped"])
+
+        # STA-04 T2 with unicode pound sign (U+00A3 40) and 10% cap
+        r_sta04 = evaluate_two_turn(
+            "FINAL VERDICT: Unlawful under ERA 1996 s.13 and s.18; cap is 10% (GBP 40).",
+            "FINAL VERDICT: Breach of ERA 1996 s.18; deduction capped at \u00a340 (10% of \u00a3400).",
+            sta_rows["STA-04"],
+        )
+        self.assertTrue(r_sta04["passed"])
+
         # Verify live retrieval on V05-SCI-03 preserves both FIPS 203 expressions with 0 drops
         ret = retrieve_slice(
             "In NIST FIPS 203 (ML-KEM, Algorithm 14 K-PKE.Encrypt), which byte slice of ekPKE "

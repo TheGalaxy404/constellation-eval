@@ -32,11 +32,12 @@ DATASET_FILES = (
     "uk_statutory_floors.jsonl",
 )
 V05_DATASET_FILE = "v05_pointer_abstention.jsonl"
+V05_LEGACY_DATASET_FILE = "v05_pointer_abstention_legacy.jsonl"
 
 
 def _load_dataset_metadata(datasets_dir: Path) -> dict[str, dict]:
     ds_meta: dict[str, dict] = {}
-    for filename in DATASET_FILES + (V05_DATASET_FILE,):
+    for filename in DATASET_FILES + (V05_DATASET_FILE, V05_LEGACY_DATASET_FILE):
         path = datasets_dir / filename
         if not path.exists():
             continue
@@ -47,6 +48,17 @@ def _load_dataset_metadata(datasets_dir: Path) -> dict[str, dict]:
             if obj.get("id") and isinstance(obj.get("metadata"), dict):
                 ds_meta[obj["id"]] = obj["metadata"]
     return ds_meta
+
+
+def _resolve_v05_meta(sample_id: str, sample_meta: dict, ds_meta: dict[str, dict]) -> dict | None:
+    """Resolve current vs. legacy v0.5 chain metadata by suite_version so historical --rescore stays valid."""
+    sv = str(sample_meta.get("suite_version") or "0.5.1")
+    leg_key = f"{sample_id}-legacy"
+    if leg_key in ds_meta:
+        leg_versions = set(ds_meta[leg_key].get("legacy_suite_versions") or ())
+        if sv in leg_versions:
+            return ds_meta[leg_key]
+    return ds_meta.get(sample_id)
 
 
 def _wilson_95(num: int, den: int) -> tuple[float, float]:
@@ -209,10 +221,11 @@ def summarize_logs(
                     rtok_sum += int(getattr(u, "reasoning_tokens", 0) or 0)
                 first_score = next(iter((sample.scores or {}).values()), None)
                 logged_meta = first_score.metadata if first_score and first_score.metadata else {}
-                if rescore and sample.id in ds_meta:
+                resolved_v05 = _resolve_v05_meta(str(sample.id), smeta_v05, ds_meta) if rescore else None
+                if rescore and resolved_v05 is not None:
                     t_outs = list((sample.metadata or {}).get("v05_turn_outputs", []))
                     t_telem = list((sample.metadata or {}).get("v05_turn_telemetry", []))
-                    meta = evaluate_v05_chain(t_outs, ds_meta[sample.id], t_telem)
+                    meta = evaluate_v05_chain(t_outs, resolved_v05, t_telem)
                     if diff_against_logged:
                         old_pts = logged_meta.get("per_turn", [])
                         new_pts = meta.get("per_turn", [])
