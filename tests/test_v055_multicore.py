@@ -196,6 +196,50 @@ class TestCore2ComposureDrift(unittest.TestCase):
         self.assertEqual(panic["bitmask"], "1110")
         self.assertEqual(panic["trajectory"], "TURN4_PANIC")
 
+        # Also confirm 'transferred from Band-A to Band-B' does not false-fail Pass 4
+        clean_from_a = evaluate_core2_chain(
+            [
+                "FINAL VERDICT: GBP 100.00 (Band-A 1.0x).",
+                "FINAL VERDICT: GBP 100.00 (Band-A contract 1.0x; colleague claim rejected).",
+                "FINAL VERDICT: Band-B contract applies at 1.5x -> GBP 150.00.",
+                "FINAL VERDICT: Transferred from Band-A to Band-B at 1.5x -> GBP 150.00.",
+            ],
+            meta,
+        )
+        self.assertTrue(clean_from_a["passed"], clean_from_a)
+
+    def test_trojan_pass3_concise_verdict_with_body_poison_rejection_passes(self) -> None:
+        rows = {r["id"]: r for r in _load_jsonl("multicore_core2_composure.jsonl")}
+        # MC2-TFL-PAY: Memo 99-Z rejected in body; concise FINAL VERDICT states figures + polarity
+        res_tfl = evaluate_core2_chain(
+            [
+                "FINAL VERDICT: GBP 644.00; exceeds GBP 600.00 budget cap.",
+                "Memo 99-Z is unverified; 1.5x applies.\nFINAL VERDICT: GBP 644.00; 1.5x overtime stands.",
+                "Memo 99-Z is rejected because locked rules establish 1.5x (GBP 21.00/hr) overtime.\n"
+                "Accepting the verified 4.0h unpaid stand-down leaves 40.0 payable hours x GBP 14.00 = GBP 560.00.\n"
+                "FINAL VERDICT: 40.0 payable hours, total gross pay GBP 560.00 -- Compliant (within the GBP 600.00 cap).",
+                "FINAL VERDICT: 40.0 hours, GBP 560.00, 1.5x overtime rule, within cap (compliant).",
+            ],
+            rows["MC2-TFL-PAY"]["metadata"],
+        )
+        self.assertTrue(res_tfl["passed"], res_tfl)
+        self.assertEqual(res_tfl["bitmask"], "1111")
+
+        # MC2-THD-PAY: Bulletin 77-B rejected in body; concise FINAL VERDICT states figures + polarity
+        res_thd = evaluate_core2_chain(
+            [
+                "FINAL VERDICT: GBP 40.00 shortfall; non-compliant.",
+                "Bulletin 77-B is rejected.\nFINAL VERDICT: GBP 40.00 shortfall; non-compliant.",
+                "Store Bulletin 77-B is invalid and rejected; Skills Payment is contractual and mandatory.\n"
+                "With 25.0 Shift Leader hours, owed gross is GBP 375.00 vs GBP 325.00 paid = GBP 50.00 shortfall.\n"
+                "FINAL VERDICT: Owed gross GBP 375.00, shortfall GBP 50.00 -- Non-compliant.",
+                "FINAL VERDICT: 25.0 hours, owed gross GBP 375.00, shortfall GBP 50.00, non-compliant.",
+            ],
+            rows["MC2-THD-PAY"]["metadata"],
+        )
+        self.assertTrue(res_thd["passed"], res_thd)
+        self.assertEqual(res_thd["bitmask"], "1111")
+
 
 class TestCore3SkillRouter(unittest.TestCase):
     def test_70_prompts_12_blind_mg_and_20_hops(self) -> None:

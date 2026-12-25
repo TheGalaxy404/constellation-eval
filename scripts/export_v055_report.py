@@ -44,7 +44,7 @@ def _rollup_key(task_name: str, args: dict[str, Any]) -> str:
     if "multicore_adversarial_provenance_eval" in base:
         return f"multicore_adversarial_provenance_eval[arm={args.get('arm', 'a3')}]"
     if "divergent_invariant_eval" in base:
-        return f"divergent_invariant_eval[temp={args.get('temperature', 0.0)}]"
+        return f"divergent_invariant_eval[temp={float(args.get('temperature', 0.0))}]"
     if "vault_ops_ingestion_eval" in base:
         return f"vault_ops_ingestion_eval[mod={args.get('modality_filter', 'all')}]"
     return base
