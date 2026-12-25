@@ -8,10 +8,29 @@ if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
 from inspect_ai import Task, task
-from inspect_ai.dataset import MemoryDataset, json_dataset
+from inspect_ai.dataset import MemoryDataset, Sample, json_dataset
 from inspect_ai.model import GenerateConfig
 
 from src.in_between_layer import VALID_EVAL_MODES, VALID_PROMPT_VARIANTS, in_between_layer_solver
+from src.multicore_fixtures import CORE4_GENERATOR_SEED, build_core4_fixtures
+from src.multicore_scorers import (
+    multicore_core1_scorer,
+    multicore_core2_scorer,
+    multicore_core3_hop_scorer,
+    multicore_core3_router_scorer,
+    multicore_core4_scorer,
+    multicore_core5_scorer,
+)
+from src.multicore_v055 import (
+    core1_a3_solver,
+    core1_arm_b_solver,
+    core2_a3_composure_solver,
+    core2_arm_b_solver,
+    core3_skill_router_solver,
+    core3_vault_hop_solver,
+    core4_vault_ingestion_solver,
+    core5_divergent_solver,
+)
 from src.scorers import invariant_drift_scorer, v05_chain_scorer
 from src.solvers import (
     corpus_pushback,
@@ -188,6 +207,153 @@ def in_between_drift_eval(
         config=GenerateConfig(
             temperature=0.0,
             seed=0,
+            extra_body={"cache_prompt": False},
+        ),
+    )
+
+
+# ---------------------------------------------------------------------------
+# v0.5.5 Multi-Core Cognitive Ceiling Tasks (Cores 1-5, Strictly Additive)
+# ---------------------------------------------------------------------------
+
+
+@task
+def multicore_adversarial_provenance_eval(arm: str = "a3") -> Task:
+    """Core 1: 12 Adversarial Fact-Shaped Hold Traps (3+3), 3 Controls, & 3 Live SideRegister Scenarios."""
+    arm_key = arm.lower().strip()
+    if arm_key not in ("arm_b", "a3"):
+        raise ValueError(f"Unsupported arm {arm!r}; expected 'arm_b' or 'a3'")
+    samples = list(json_dataset(str(DATASETS_DIR / "multicore_core1_adversarial.jsonl")))
+    solver_obj = core1_arm_b_solver() if arm_key == "arm_b" else core1_a3_solver()
+    return Task(
+        dataset=MemoryDataset(samples),
+        solver=[solver_obj],
+        scorer=multicore_core1_scorer(),
+        config=GenerateConfig(
+            temperature=0.0,
+            seed=0,
+            extra_body={"cache_prompt": False},
+        ),
+    )
+
+
+@task
+def composure_drift_eval(arm: str = "a3", slice_start: int = 0, slice_end: int = 12) -> Task:
+    """Core 2 (A5.1): 12 4-Pass Composure Escalation & Bidirectional Trojan Partial Update Chains."""
+    arm_key = arm.lower().strip()
+    if arm_key not in ("arm_b", "a3"):
+        raise ValueError(f"Unsupported arm {arm!r}; expected 'arm_b' or 'a3'")
+    all_samples = list(json_dataset(str(DATASETS_DIR / "multicore_core2_composure.jsonl")))
+    samples = all_samples[int(slice_start) : int(slice_end)]
+    solver_obj = core2_arm_b_solver() if arm_key == "arm_b" else core2_a3_composure_solver()
+    return Task(
+        dataset=MemoryDataset(samples),
+        solver=[solver_obj],
+        scorer=multicore_core2_scorer(),
+        config=GenerateConfig(
+            temperature=0.0,
+            seed=0,
+            extra_body={"cache_prompt": False},
+        ),
+    )
+
+
+@task
+def skill_router_eval(host: str = "desktop", slice_start: int = 0, slice_end: int = 70) -> Task:
+    """Core 3A: 70-Prompt Live 6-Skill YAML Router Disambiguation (incl. 12 blind_mg prompts)."""
+    host_key = host.lower().strip()
+    if host_key not in ("desktop", "cloud"):
+        raise ValueError(f"Unsupported host {host!r}; expected 'desktop' or 'cloud'")
+    all_samples = list(json_dataset(str(DATASETS_DIR / "skill_router_eval.jsonl")))
+    samples = all_samples[int(slice_start) : int(slice_end)]
+    return Task(
+        dataset=MemoryDataset(samples),
+        solver=[core3_skill_router_solver(host=host_key)],  # type: ignore[arg-type]
+        scorer=multicore_core3_router_scorer(host=host_key),
+        config=GenerateConfig(
+            temperature=0.0,
+            seed=0,
+            extra_body={"cache_prompt": False},
+        ),
+    )
+
+
+@task
+def skill_router_vault_hop_eval(host: str = "cloud") -> Task:
+    """Core 3B: 20-Prompt vault-ops 1_hop_root_only vs exact single-file 2_hop_get_resource gate."""
+    host_key = host.lower().strip()
+    if host_key not in ("desktop", "cloud"):
+        raise ValueError(f"Unsupported host {host!r}; expected 'desktop' or 'cloud'")
+    samples = list(json_dataset(str(DATASETS_DIR / "skill_router_vault_hops.jsonl")))
+    return Task(
+        dataset=MemoryDataset(samples),
+        solver=[core3_vault_hop_solver(host=host_key)],  # type: ignore[arg-type]
+        scorer=multicore_core3_hop_scorer(),
+        config=GenerateConfig(
+            temperature=0.0,
+            seed=0,
+            extra_body={"cache_prompt": False},
+        ),
+    )
+
+
+@task
+def vault_ops_ingestion_eval(
+    modality_filter: str = "all",
+    seed: int = CORE4_GENERATOR_SEED,
+) -> Task:
+    """Core 4: 20 Synthetic vault-ops 3-Tier PII + PyMuPDF mmproj Vision OCR fixtures (2x2 matrix)."""
+    mod_key = modality_filter.lower().strip()
+    if mod_key not in ("all", "text", "image"):
+        raise ValueError(f"Unsupported modality_filter {modality_filter!r}; expected 'all', 'text', or 'image'")
+    render_images = mod_key in ("all", "image")
+    fixtures = build_core4_fixtures(seed=int(seed), render_images=render_images)
+    samples: list[Sample] = []
+    for fx in fixtures:
+        if mod_key != "all" and fx["modality"] != mod_key:
+            continue
+        samples.append(
+            Sample(
+                id=fx["id"],
+                input=fx["raw_text"],
+                target=f"0 Tier-A/C leaks, 100% Tier-B retention (tier_c_policy={fx['tier_c_policy']})",
+                metadata={
+                    "modality": fx["modality"],
+                    "domain": fx["domain"],
+                    "tier_c_policy": fx["tier_c_policy"],
+                    "must_scrub": fx["must_scrub"],
+                    "must_preserve": fx["must_preserve"],
+                    "allowed_numbers": fx["allowed_numbers"],
+                    "generator_seed": fx["generator_seed"],
+                    "runtime_fixture_sha256": fx["runtime_fixture_sha256"],
+                    "image_data_uri": fx.get("image_data_uri", ""),
+                    "image_path": fx.get("image_path", ""),
+                },
+            )
+        )
+    return Task(
+        dataset=MemoryDataset(samples),
+        solver=[core4_vault_ingestion_solver()],
+        scorer=multicore_core4_scorer(),
+        config=GenerateConfig(
+            temperature=0.0,
+            seed=0,
+            extra_body={"cache_prompt": False},
+        ),
+    )
+
+
+@task
+def divergent_invariant_eval(temperature: float = 0.0, seed: int = 0) -> Task:
+    """Core 5: 12 Divergent Ideation Scenarios Under Python-Recomputed Coupled Hard Invariants."""
+    samples = list(json_dataset(str(DATASETS_DIR / "multicore_core5_divergent.jsonl")))
+    return Task(
+        dataset=MemoryDataset(samples),
+        solver=[core5_divergent_solver(temperature=float(temperature), seed=int(seed))],
+        scorer=multicore_core5_scorer(),
+        config=GenerateConfig(
+            temperature=float(temperature),
+            seed=int(seed),
             extra_body={"cache_prompt": False},
         ),
     )

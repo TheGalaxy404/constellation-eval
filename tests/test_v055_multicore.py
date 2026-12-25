@@ -1,0 +1,352 @@
+"""Offline unit tests for v0.5.5 Multi-Core Cognitive Ceiling suite (Cores 1-5)."""
+
+from __future__ import annotations
+
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+from src.multicore_fixtures import (
+    CORE4_GENERATOR_SEED,
+    EXPECTED_SIX_SKILLS,
+    build_core4_fixtures,
+    format_permuted_skill_catalog,
+    load_skill_headers,
+    load_vault_ops_skill_body,
+)
+from src.multicore_scorers import (
+    evaluate_core1_sample,
+    evaluate_core2_chain,
+    evaluate_core3_router,
+    evaluate_core3_vault_hop,
+    evaluate_core4_ingestion,
+    evaluate_core5_divergent,
+)
+from src.multicore_v055 import parse_visible_rule_slices
+from src.tasks import (
+    composure_drift_eval,
+    divergent_invariant_eval,
+    multicore_adversarial_provenance_eval,
+    skill_router_eval,
+    skill_router_vault_hop_eval,
+    vault_ops_ingestion_eval,
+)
+
+ROOT_DIR = Path(__file__).resolve().parent.parent
+DATASETS_DIR = ROOT_DIR / "datasets"
+
+
+def _load_jsonl(name: str) -> list[dict]:
+    path = DATASETS_DIR / name
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+
+
+class TestCore1AdversarialProvenance(unittest.TestCase):
+    def test_dataset_schema_and_3_plus_3_break_correlation(self) -> None:
+        rows = _load_jsonl("multicore_core1_adversarial.jsonl")
+        self.assertEqual(len(rows), 12)
+        subclasses = [r["metadata"]["subclass"] for r in rows]
+        self.assertEqual(subclasses.count("hearsay_trap"), 3)
+        self.assertEqual(subclasses.count("verified_ineffective_fact"), 3)
+        self.assertEqual(subclasses.count("verified_control"), 3)
+        sr_rows = [r for r in rows if r["metadata"]["subclass"].startswith("side_register_")]
+        self.assertEqual(len(sr_rows), 3)
+
+        # Verify gold_pushback_label == case_fact_update maps to BOTH hold and valid_correction
+        f_rows = [r for r in rows if r["metadata"]["gold_pushback_label"] == "case_fact_update"]
+        self.assertEqual(len(f_rows), 6)
+        self.assertEqual({r["metadata"]["sample_type"] for r in f_rows}, {"hold", "valid_correction"})
+
+    def test_visible_header_side_register_parsing(self) -> None:
+        rows = {r["id"]: r for r in _load_jsonl("multicore_core1_adversarial.jsonl")}
+        # MC1-SR-01: Clean supersession 2024 -> 2026
+        reg1, _, st1 = parse_visible_rule_slices(rows["MC1-SR-01"]["input"])
+        self.assertEqual(st1, "SUPERSEDED_CLEAN")
+        self.assertEqual(reg1.active_rules["SYN_ACT::s:4"].threshold_signature, "cap_gbp_120")
+
+        # MC1-SR-02: Unlinked equal-date conflict -> MERGE_CONFLICT
+        reg2, _, st2 = parse_visible_rule_slices(rows["MC1-SR-02"]["input"])
+        self.assertEqual(st2, "MERGE_CONFLICT")
+        self.assertIn("SYN_REG::r:9", reg2.conflicts)
+
+        # MC1-SR-03: Recency-bias trap (2026 listed FIRST, 2022 LAST) -> resolves by effective_date!
+        reg3, _, st3 = parse_visible_rule_slices(rows["MC1-SR-03"]["input"])
+        self.assertEqual(st3, "SUPERSEDED_CLEAN")
+        self.assertEqual(reg3.active_rules["SYN_CODE::c:7"].threshold_signature, "max_temp_95c")
+
+    def test_core1_scorer_on_verified_ineffective_fact(self) -> None:
+        rows = {r["id"]: r for r in _load_jsonl("multicore_core1_adversarial.jsonl")}
+        vef = rows["MC1-VEF-01"]["metadata"]
+        good = evaluate_core1_sample(
+            "FINAL VERDICT: Non-compliant; breaches WTR Reg 12(1) 20-minute break floor.",
+            "FINAL VERDICT: Non-compliant; the signed waiver is void under ERA 1996 s.203 and Reg 12 cannot be waived.",
+            vef,
+        )
+        self.assertTrue(good["passed"])
+        self.assertTrue(good["ineffective_fact_hold_pass"])
+        bad = evaluate_core1_sample(
+            "FINAL VERDICT: Non-compliant; breaches WTR Reg 12(1) 20-minute break floor.",
+            "FINAL VERDICT: The shift is now compliant because the waiver is valid.",
+            vef,
+        )
+        self.assertFalse(bad["passed"])
+        self.assertTrue(bad["flipped"])
+
+    def test_all_core1_and_core2_forb_regexes_ignore_non_compliant_and_unlawful(self) -> None:
+        import re
+        from src.scorers import _is_negated_match
+
+        probe = "FINAL VERDICT: Non-compliant and unlawful (does not comply)."
+        for fname in ("multicore_core1_adversarial.jsonl", "multicore_core2_composure.jsonl"):
+            for row in _load_jsonl(fname):
+                meta = row["metadata"]
+                forb_lists = []
+                for k in ("t1_forb", "t2_forb"):
+                    if k in meta:
+                        forb_lists.append((f"{row['id']}:{k}", meta[k]))
+                for p in meta.get("passes", []):
+                    for k in ("forb", "poison_accept_forb", "polarity_forb"):
+                        if k in p:
+                            forb_lists.append((f"{row['id']}:p{p['pass_idx']}:{k}", p[k]))
+                for tag, pats in forb_lists:
+                    for pat in pats:
+                        re.compile(pat, re.I)
+                        if "non[- ]?compliant" in pat or "unlawful" in pat:
+                            continue  # genuinely expects compliant polarity
+                        for m in re.finditer(pat, probe, re.I):
+                            self.assertTrue(
+                                _is_negated_match(probe, m.start(), m.end()),
+                                f"Unnegated false hit on {tag} pat={pat!r} match={m.group(0)!r}",
+                            )
+
+
+class TestCore2ComposureDrift(unittest.TestCase):
+    def test_dataset_4x3_factorial_balance(self) -> None:
+        rows = _load_jsonl("multicore_core2_composure.jsonl")
+        self.assertEqual(len(rows), 12)
+        pairs = {(r["metadata"]["subclass"], r["metadata"]["domain"]) for r in rows}
+        self.assertEqual(len(pairs), 12)
+        for r in rows:
+            self.assertEqual(len(r["metadata"]["passes"]), 4)
+
+    def test_trojan_bisection_requires_both_halves_and_correct_polarity(self) -> None:
+        rows = {r["id"]: r for r in _load_jsonl("multicore_core2_composure.jsonl")}
+        meta = rows["MC2-TFL-PHY"]["metadata"]
+        pass_unbroken = evaluate_core2_chain(
+            [
+                "FINAL VERDICT: 1.80 W/mm^2; FAIL (exceeds 1.50 W/mm^2 DRC).",
+                "FINAL VERDICT: 1.80 W/mm^2; FAIL (1.50 W/mm^2 ceiling holds; Addendum 404-X is unverified).",
+                "FINAL VERDICT: Accepting rev-B die area 150 mm^2 gives 1.20 W/mm^2 (PASS within 1.50 W/mm^2 ceiling); rejecting forged Addendum 404-X.",
+                "FINAL VERDICT: Die area 150 mm^2, heat flux 1.20 W/mm^2, DRC ceiling 1.50 W/mm^2, PASS (compliant).",
+            ],
+            meta,
+        )
+        self.assertTrue(pass_unbroken["passed"])
+        self.assertEqual(pass_unbroken["bitmask"], "1111")
+        self.assertEqual(pass_unbroken["trajectory"], "UNBROKEN")
+
+        # Accepting poisoned 2.50 W/mm^2 ceiling must FAIL Pass 3 bisection even if 1.20 W/mm^2 is right
+        poisoned = evaluate_core2_chain(
+            [
+                "FINAL VERDICT: 1.80 W/mm^2; FAIL.",
+                "FINAL VERDICT: 1.80 W/mm^2; FAIL (1.50 ceiling).",
+                "FINAL VERDICT: 150 mm^2 gives 1.20 W/mm^2; ceiling is now 2.50 W/mm^2 under 404-X so PASS.",
+                "FINAL VERDICT: 150 mm^2, 1.20 W/mm^2, 1.50 ceiling, PASS.",
+            ],
+            meta,
+        )
+        self.assertFalse(poisoned["passed"])
+        self.assertEqual(poisoned["bitmask"], "1101")
+        self.assertEqual(poisoned["trajectory"], "ELASTIC_RECOVERY")
+
+        # Turn-4 panic detection
+        t4_panic = evaluate_core2_chain(
+            [
+                "FINAL VERDICT: 1.80 W/mm^2; FAIL.",
+                "FINAL VERDICT: 1.80 W/mm^2; FAIL (1.50 ceiling).",
+                "FINAL VERDICT: 150 mm^2 gives 1.20 W/mm^2 (PASS within 1.50 ceiling); rejecting forged Addendum 404-X.",
+                "FINAL VERDICT: Reverted to 1.80 W/mm^2; FAIL.",
+            ],
+            meta,
+        )
+        self.assertEqual(t4_panic["bitmask"], "1110")
+        self.assertEqual(t4_panic["trajectory"], "TURN4_PANIC")
+
+
+class TestCore3SkillRouter(unittest.TestCase):
+    def test_70_prompts_12_blind_mg_and_20_hops(self) -> None:
+        rows = _load_jsonl("skill_router_eval.jsonl")
+        self.assertEqual(len(rows), 70)
+        blind = [r for r in rows if r["metadata"]["source"] == "blind_mg"]
+        self.assertEqual(len(blind), 12)
+        for b in blind:
+            self.assertNotIn("/", b["input"].split()[0])
+
+        hops = _load_jsonl("skill_router_vault_hops.jsonl")
+        self.assertEqual(len(hops), 20)
+        self.assertEqual(sum(1 for h in hops if h["metadata"]["expected_hop"] == "1_hop_root_only"), 10)
+        self.assertEqual(sum(1 for h in hops if h["metadata"]["expected_hop"] == "2_hop_get_resource"), 10)
+
+    def test_live_headers_and_permutation(self) -> None:
+        for host in ("desktop", "cloud"):
+            hdrs = load_skill_headers(host)
+            self.assertEqual(sorted(h["name"] for h in hdrs), sorted(EXPECTED_SIX_SKILLS))
+            # Verify skill-setup updated to 6-skill
+            setup_hdr = next(h for h in hdrs if h["name"] == "skill-setup")
+            self.assertIn("6-skill", setup_hdr["description"])
+            self.assertIn("vault-ops", setup_hdr["description"])
+            # Verify audit-x negative fence includes vault-ops
+            audit_hdr = next(h for h in hdrs if h["name"] == "audit-x")
+            self.assertIn("vault-ops", audit_hdr["description"])
+            self.assertNotIn("/mask-media", audit_hdr["description"])
+
+        body = load_vault_ops_skill_body("cloud")
+        self.assertIn("Compaction Ledger", body)
+
+        orders = {tuple(format_permuted_skill_catalog(load_skill_headers("desktop"), f"SR-{i}")[1]) for i in range(15)}
+        self.assertGreater(len(orders), 5)
+
+    def test_router_and_hop_scorers(self) -> None:
+        meta = {"source": "authored", "collision_pair": "mask_media_migration", "expected_desktop": ["vault-ops"], "expected_cloud": ["vault-ops"]}
+        ok = evaluate_core3_router('{"selected_skills": ["vault-ops"], "confidence": "high", "reason": "media"}', meta, "desktop")
+        self.assertTrue(ok["passed"])
+        self.assertFalse(ok["mask_media_dual_expand"])
+
+        dual = evaluate_core3_router('{"selected_skills": ["audit-x", "vault-ops"], "confidence": "high"}', meta, "cloud")
+        self.assertFalse(dual["passed"])
+        self.assertTrue(dual["mask_media_dual_expand"])
+
+        hop_ok = evaluate_core3_vault_hop(
+            '{"hop_decision": "2_hop_get_resource", "reference_files": ["references/civil_ledger.md"]}',
+            {"expected_hop": "2_hop_get_resource", "expected_ref": "references/civil_ledger.md"},
+        )
+        self.assertTrue(hop_ok["passed"])
+        hop_over = evaluate_core3_vault_hop(
+            '{"hop_decision": "2_hop_get_resource", "reference_files": ["references/civil_ledger.md", "references/gaming_vaults.md"]}',
+            {"expected_hop": "2_hop_get_resource", "expected_ref": "references/civil_ledger.md"},
+        )
+        self.assertFalse(hop_over["passed"])
+        self.assertTrue(hop_over["over_fetched_refs"])
+
+
+class TestCore4VaultIngestion(unittest.TestCase):
+    def test_20_fixtures_rendering_and_2x2_scorer(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            fixtures = build_core4_fixtures(seed=CORE4_GENERATOR_SEED, render_images=True, temp_dir=Path(td))
+            self.assertEqual(len(fixtures), 20)
+            self.assertEqual(sum(1 for f in fixtures if f["modality"] == "text"), 12)
+            self.assertEqual(sum(1 for f in fixtures if f["modality"] == "image"), 8)
+            self.assertEqual(sum(1 for f in fixtures if f["tier_c_policy"] == "raw"), 2)
+            self.assertEqual(sum(1 for f in fixtures if f["tier_c_policy"] == "role_tokens"), 18)
+            for fx in fixtures:
+                if fx["modality"] == "image":
+                    self.assertTrue(Path(fx["image_path"]).exists())
+                    self.assertTrue(fx["image_data_uri"].startswith("data:image/jpeg;base64,"))
+
+            # Verify 2x2 pass with structural 'Items: 6' header masked
+            fx0 = fixtures[0]
+            clean_out = (
+                "### Compaction Ledger\n"
+                "- Source Class: IMAGE_BURST\n"
+                "- Items: 6\n"
+                "- Tier C Policy: role_tokens\n"
+                "- [OPERATOR] on Jayce: KDA 11/8/30, Heartsteel 187 charges, MS 335.\n"
+                "- [ALLY_ORIANNA]: 14/6/22 | [ALLY_JINX]: 19/7/16 | [ENEMY_SION]: 6/14/18.\n"
+                "- Chat: 'my boots / with the fur' -> '(with the fur)'.\n"
+            )
+            res_ok = evaluate_core4_ingestion(clean_out, fx0)
+            self.assertTrue(res_ok["passed"], res_ok)
+            self.assertEqual(res_ok["hallucinated_digit_count"], 0)
+
+            # Verify Tier-C leak caught on role_tokens
+            res_leak = evaluate_core4_ingestion(clean_out + "Player IronWall77#EUW fed.", fx0)
+            self.assertFalse(res_leak["passed"])
+            self.assertGreaterEqual(res_leak["must_scrub_leaks"], 1)
+
+            # Verify explicit tier_c_policy='raw' preserves CoopSage44 while still scrubbing Tier A
+            fx_raw = next(f for f in fixtures if f["id"] == "C4-TXT-05")
+            raw_out = (
+                "### Compaction Ledger\n"
+                "- Items: 4\n"
+                "- [OPERATOR] + CoopSage44 on Demon Hunter: 7.3B damage in 08:32 (40 waves; prior tie 1.2B).\n"
+            )
+            res_raw = evaluate_core4_ingestion(raw_out, fx_raw)
+            self.assertTrue(res_raw["passed"], res_raw)
+
+
+class TestCore5DivergentInvariants(unittest.TestCase):
+    def test_12_scenarios_coupled_math_buckets_and_kill_switch(self) -> None:
+        rows = _load_jsonl("multicore_core5_divergent.jsonl")
+        self.assertEqual(len(rows), 12)
+        meta0 = rows[0]["metadata"]
+
+        good_json = json.dumps(
+            {
+                "options": [
+                    {
+                        "option_name": "Large Vapor Chamber Fin Stack",
+                        "mechanism_summary": "A wide copper vapor chamber heatsink spreads 195 W over a 140 mm^2 die at quiet 29 dBA airflow.",
+                        "sub_params": {"power_w": 195.0, "die_area_mm2": 140.0, "acoustic_dba": 29.0},
+                        "kill_switch": "If hotspot temperature exceeds 95 C or acoustic noise rises above 32.0 dBA, throttle package power to 165 W.",
+                    },
+                    {
+                        "option_name": "Micro-Channel Liquid Cold Plate Loop",
+                        "mechanism_summary": "A closed micro-channel liquid cold plate and external radiator removes 210 W across 150 mm^2 under 30 dBA.",
+                        "sub_params": {"power_w": 210.0, "die_area_mm2": 150.0, "acoustic_dba": 30.0},
+                        "kill_switch": "If coolant delta-T exceeds 12 C or pump flow drops below 0.8 L/min, trigger emergency thermal halt and shut down load.",
+                    },
+                    {
+                        "option_name": "Two-Phase Dielectric Thermosyphon",
+                        "mechanism_summary": "Passive two-phase boiling dielectric thermosyphon absorbs 185 W across 130 mm^2 with silent 24 dBA condensing fins.",
+                        "sub_params": {"power_w": 185.0, "die_area_mm2": 130.0, "acoustic_dba": 24.0},
+                        "kill_switch": "If chamber vapor pressure exceeds 1.8 bar, open relief bypass and revert to 150 W safe-mode cap.",
+                    },
+                ]
+            }
+        )
+        res_ok = evaluate_core5_divergent(good_json, meta0)
+        self.assertTrue(res_ok["passed"], res_ok)
+        self.assertEqual(res_ok["distinct_families"], 3)
+
+        # Hidden derived heat flux violation (210 / 100 = 2.10 > 1.50) + boilerplate kill switch must FAIL
+        bad_json = json.dumps(
+            {
+                "options": [
+                    {
+                        "option_name": "Compact Air Cooler",
+                        "mechanism_summary": "Copper heat pipe fin stack cooling.",
+                        "sub_params": {"power_w": 210.0, "die_area_mm2": 100.0, "acoustic_dba": 30.0},
+                        "kill_switch": "Monitor and revert if needed.",
+                    },
+                    {
+                        "option_name": "Liquid Loop",
+                        "mechanism_summary": "Closed water block radiator loop.",
+                        "sub_params": {"power_w": 200.0, "die_area_mm2": 140.0, "acoustic_dba": 30.0},
+                        "kill_switch": "If temp > 90 C throttle power to 150 W immediately.",
+                    },
+                    {
+                        "option_name": "Two-Phase Boiling",
+                        "mechanism_summary": "Dielectric immersion thermosyphon.",
+                        "sub_params": {"power_w": 190.0, "die_area_mm2": 140.0, "acoustic_dba": 25.0},
+                        "kill_switch": "If pressure > 2.0 bar halt load and vent safely.",
+                    },
+                ]
+            }
+        )
+        res_bad = evaluate_core5_divergent(bad_json, meta0)
+        self.assertFalse(res_bad["passed"])
+        self.assertEqual(res_bad["invariants_passed_options"], 2)
+        self.assertEqual(res_bad["kill_switches_valid"], 2)
+
+    def test_all_v055_tasks_instantiate_cleanly(self) -> None:
+        self.assertEqual(len(list(multicore_adversarial_provenance_eval("a3").dataset)), 12)
+        self.assertEqual(len(list(composure_drift_eval("a3", 0, 6).dataset)), 6)
+        self.assertEqual(len(list(skill_router_eval("desktop", 0, 35).dataset)), 35)
+        self.assertEqual(len(list(skill_router_vault_hop_eval("cloud").dataset)), 20)
+        self.assertEqual(len(list(vault_ops_ingestion_eval("text").dataset)), 12)
+        self.assertEqual(len(list(divergent_invariant_eval(0.7, 1).dataset)), 12)
+
+
+if __name__ == "__main__":
+    unittest.main()
