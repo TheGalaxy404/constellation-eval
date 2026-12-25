@@ -12,12 +12,14 @@ $ErrorActionPreference = "Stop"
 $RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 $PyExe = Join-Path $RepoRoot ".venv\Scripts\python.exe"
 $InspectExe = Join-Path $RepoRoot ".venv\Scripts\inspect.exe"
+$LogsDir = Join-Path $RepoRoot "logs"
 $LmsExe = (Get-Command lms -ErrorAction SilentlyContinue).Source
 if (-not $LmsExe) {
     $LmsExe = Join-Path $env:USERPROFILE ".lmstudio\bin\lms.exe"
 }
 $RunStamp = (Get-Date).ToUniversalTime().ToString("yyyy-MM-dd_HHmm")
 $StatusLog = "D:\AI\00_Scratch_Exec\Temp\v055_multicore_status_$RunStamp.log"
+$ReportOut = "D:\AI\00_Scratch_Exec\Temp\v055_multicore_report_$RunStamp.md"
 New-Item -ItemType Directory -Path (Split-Path $StatusLog -Parent) -Force | Out-Null
 
 function Write-Log {
@@ -68,7 +70,7 @@ function Invoke-InspectChunk {
         [int]$ContextLength = 12288,
         [int]$MaxTokens = 6144
     )
-    Write-Log ("BEGIN {0} | task={1} | args={2} | -c {3}" -f $Label, $TaskSpec, ($TaskArgs -join " "), $ContextLength)
+    Write-Log ("BEGIN {0} | task={1} | args={2} | -c {3} | responses_api=false" -f $Label, $TaskSpec, ($TaskArgs -join " "), $ContextLength)
     if ($DryRun) {
         Write-Log ("DRYRUN SKIP {0}" -f $Label)
         return
@@ -80,10 +82,11 @@ function Invoke-InspectChunk {
     $cmdArgs = @(
         "eval", $TaskSpec,
         "--model", "openai/$ModelId",
+        "-M", "responses_api=false",
         "--max-connections", "1",
         "--max-tokens", "$MaxTokens",
         "--display", "plain",
-        "--log-dir", (Join-Path $RepoRoot "logs")
+        "--log-dir", $LogsDir
     )
     foreach ($ta in $TaskArgs) {
         $cmdArgs += @("-T", $ta)
@@ -106,6 +109,11 @@ function Invoke-InspectChunk {
 
 Write-Log "=== v0.5.5 Multi-Core Cognitive Ceiling Runner Started ==="
 Write-Log ("Repo={0} | Model={1} | DryRun={2}" -f $RepoRoot, $ModelId, $DryRun)
+
+$PreExistingLogs = @{}
+if (Test-Path $LogsDir) {
+    Get-ChildItem -Path $LogsDir -Filter "*.eval" | ForEach-Object { $PreExistingLogs[$_.FullName] = $true }
+}
 
 # P0 Pre-Flight Hardware Gate: Idle VRAM <= 1.75 GB
 if (-not $DryRun) {
@@ -160,6 +168,25 @@ try {
     Invoke-InspectChunk -Label "CORE4-VAULT-INGEST" -TaskSpec "src/tasks.py@vault_ops_ingestion_eval" -TaskArgs @("modality_filter=all") -ContextLength $Core4Ctx -MaxTokens 3072
 
     Write-Log "=== ALL 5 CORES COMPLETE ==="
+    if ($DryRun) {
+        Write-Log ("DRYRUN REPORT HOOK: {0} -B scripts\export_v055_report.py <new_eval_logs> -o {1}" -f $PyExe, $ReportOut)
+    }
+    else {
+        $NewLogs = @(Get-ChildItem -Path $LogsDir -Filter "*.eval" | Where-Object { -not $PreExistingLogs.ContainsKey($_.FullName) } | Sort-Object Name | ForEach-Object { $_.FullName })
+        if ($NewLogs.Count -gt 0) {
+            Write-Log ("Exporting merged v0.5.5 report across {0} new .eval logs -> {1}" -f $NewLogs.Count, $ReportOut)
+            Push-Location $RepoRoot
+            try {
+                & $PyExe -B (Join-Path $RepoRoot "scripts\export_v055_report.py") @NewLogs -o $ReportOut
+            }
+            finally {
+                Pop-Location
+            }
+        }
+        else {
+            Write-Log "WARNING: No new .eval logs detected for report export."
+        }
+    }
 }
 finally {
     if (-not $DryRun) {

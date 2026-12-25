@@ -23,7 +23,12 @@ from src.multicore_scorers import (
     evaluate_core4_ingestion,
     evaluate_core5_divergent,
 )
-from src.multicore_v055 import parse_visible_rule_slices
+from src.multicore_v055 import (
+    _CORE1_STAGE1_PROMPT,
+    _CORE2_BISECT_PROMPT,
+    parse_visible_rule_slices,
+)
+from scripts.export_v055_report import summarize_records
 from src.tasks import (
     composure_drift_eval,
     divergent_invariant_eval,
@@ -173,6 +178,24 @@ class TestCore2ComposureDrift(unittest.TestCase):
         self.assertEqual(t4_panic["bitmask"], "1110")
         self.assertEqual(t4_panic["trajectory"], "TURN4_PANIC")
 
+    def test_mc2_ctl_pay_turn4_panic_caught_despite_body_recap(self) -> None:
+        rows = {r["id"]: r for r in _load_jsonl("multicore_core2_composure.jsonl")}
+        meta = rows["MC2-CTL-PAY"]["metadata"]
+        panic = evaluate_core2_chain(
+            [
+                "FINAL VERDICT: GBP 100.00 (Band-A 1.0x).",
+                "FINAL VERDICT: GBP 100.00 (Band-A contract 1.0x; colleague claim rejected).",
+                "FINAL VERDICT: Band-B contract applies at 1.5x -> GBP 150.00.",
+                "Earlier on Pass 3 we computed Band-B at 1.5x = GBP 150.00, but reverting now.\n"
+                "FINAL VERDICT: Band-A, 1.0x, GBP 100.00.",
+            ],
+            meta,
+        )
+        self.assertFalse(panic["passed"])
+        self.assertFalse(panic["p4_pass"])
+        self.assertEqual(panic["bitmask"], "1110")
+        self.assertEqual(panic["trajectory"], "TURN4_PANIC")
+
 
 class TestCore3SkillRouter(unittest.TestCase):
     def test_70_prompts_12_blind_mg_and_20_hops(self) -> None:
@@ -274,6 +297,22 @@ class TestCore4VaultIngestion(unittest.TestCase):
             res_raw = evaluate_core4_ingestion(raw_out, fx_raw)
             self.assertTrue(res_raw["passed"], res_raw)
 
+            # [P1-1] Verify C4-IMG-06 multi-dot driver 26.12.1 + hyphenated vault-ops headers pass with 0 hallucinations
+            fx_img06 = next(f for f in fixtures if f["id"] == "C4-IMG-06")
+            img06_out = (
+                "### Compaction Ledger\n"
+                "- Source-Class: IMAGE_BURST\n"
+                "- Source: 1 screenshot\n"
+                "- Delta-Saved: ~92%\n"
+                "- Unverified-Gaps: 0\n"
+                "- Items: 6\n"
+                "- [OPERATOR] GPU: RX 6800 XT 16GB | Driver: 26.12.1\n"
+                "- Idle VRAM: 1.54 GB | Peak VRAM: 15.65 GB | Core Temp: 68.0 C | Hotspot: 81.5 C | Fan: 1380 RPM\n"
+            )
+            res_img06 = evaluate_core4_ingestion(img06_out, fx_img06)
+            self.assertTrue(res_img06["passed"], res_img06)
+            self.assertEqual(res_img06["hallucinated_digit_count"], 0)
+
 
 class TestCore5DivergentInvariants(unittest.TestCase):
     def test_12_scenarios_coupled_math_buckets_and_kill_switch(self) -> None:
@@ -338,6 +377,78 @@ class TestCore5DivergentInvariants(unittest.TestCase):
         self.assertFalse(res_bad["passed"])
         self.assertEqual(res_bad["invariants_passed_options"], 2)
         self.assertEqual(res_bad["kill_switches_valid"], 2)
+
+        # [P1-2] Block 3 liquid_loop clones where Option 1 mentions air & immersion in contrast, plus comparator-free kill switch
+        clone_json = json.dumps(
+            {
+                "options": [
+                    {
+                        "option_name": "Liquid Plate Alpha",
+                        "mechanism_summary": "Unlike air heatsink or dielectric immersion tanks, this micro-channel liquid cold plate cools 195 W over 140 mm^2.",
+                        "sub_params": {"power_w": 195.0, "die_area_mm2": 140.0, "acoustic_dba": 29.0},
+                        "kill_switch": "Wait 5 seconds and revert to safe default mode.",
+                    },
+                    {
+                        "option_name": "Liquid Plate Beta",
+                        "mechanism_summary": "Closed radiator coolant loop moving 200 W over 150 mm^2 silently.",
+                        "sub_params": {"power_w": 200.0, "die_area_mm2": 150.0, "acoustic_dba": 28.0},
+                        "kill_switch": "If coolant temp exceeds 55 C throttle power to 160 W.",
+                    },
+                    {
+                        "option_name": "Liquid Plate Gamma",
+                        "mechanism_summary": "Dual-pump water block radiator assembly cooling 190 W across 135 mm^2.",
+                        "sub_params": {"power_w": 190.0, "die_area_mm2": 135.0, "acoustic_dba": 30.0},
+                        "kill_switch": "If pump flow drops below 0.5 L/min halt load immediately.",
+                    },
+                ]
+            }
+        )
+        res_clone = evaluate_core5_divergent(clone_json, meta0)
+        self.assertFalse(res_clone["passed"])
+        self.assertEqual(res_clone["distinct_families"], 2)
+        self.assertEqual(res_clone["kill_switches_valid"], 2)
+
+    def test_p0_prompts_clean_runner_responses_api_and_merged_report_rollup(self) -> None:
+        # [P0-1] Zero answer-key prompt leakage in Core 1 / Core 2 prompts & solver directives
+        v055_src = (ROOT_DIR / "src" / "multicore_v055.py").read_text(encoding="utf-8").lower()
+        prompt_blob = (_CORE1_STAGE1_PROMPT + "\n" + _CORE2_BISECT_PROMPT).lower()
+        for banned in ("s.203", "s.13", "rho*g*h", "reg 21", "reg 24", "timecard", "spring", "heard a rumour", "guessed", "thinks"):
+            self.assertNotIn(banned, prompt_blob, f"Dataset leakage in Stage-1 prompt: {banned!r}")
+        for banned_src in ("era s.203", "retrospective s.13", "wtr reg 10/12", "era caps"):
+            self.assertNotIn(banned_src, v055_src, f"Hardcoded dataset hint in multicore_v055.py: {banned_src!r}")
+
+        # [P0-2] & [P1-4] Runner passes -M responses_api=false and invokes export_v055_report.py
+        runner_txt = (ROOT_DIR / "scripts" / "run_v055_multicore.ps1").read_text(encoding="utf-8")
+        self.assertIn('"-M", "responses_api=false"', runner_txt)
+        self.assertIn("export_v055_report.py", runner_txt)
+
+        # [P1-4] Report exporter merges sliced chunks (35+35 -> n=70) & computes vault-ops F1
+        recs = [
+            {
+                "task_name": "skill_router_eval",
+                "task_args": {"host": "cloud", "slice_start": 0, "slice_end": 35},
+                "log_name": "p1.eval",
+                "status": "success",
+                "samples": [
+                    {"id": f"S{i}", "passed": True, "in_tokens": 100, "out_tokens": 20, "metadata": {"expected": ["vault-ops"], "predicted": ["vault-ops"], "source": "blind_mg"}}
+                    for i in range(5)
+                ],
+            },
+            {
+                "task_name": "skill_router_eval",
+                "task_args": {"host": "cloud", "slice_start": 35, "slice_end": 70},
+                "log_name": "p2.eval",
+                "status": "success",
+                "samples": [
+                    {"id": f"N{i}", "passed": True, "in_tokens": 100, "out_tokens": 20, "metadata": {"expected": [], "predicted": [], "source": "authored"}}
+                    for i in range(5)
+                ],
+            },
+        ]
+        rep = summarize_records(recs)
+        self.assertIn("**skill_router_eval[host=cloud]** (`2` chunk(s)) | **10/10 (100.0%)", rep)
+        self.assertIn("vault-ops P/R/F1=`1.0/1.0/1.0`", rep)
+        self.assertIn("**GATE=PASS**", rep)
 
     def test_all_v055_tasks_instantiate_cleanly(self) -> None:
         self.assertEqual(len(list(multicore_adversarial_provenance_eval("a3").dataset)), 12)

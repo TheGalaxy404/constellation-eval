@@ -24,7 +24,7 @@ MULTICORE_SCORER_VERSION = "0.5.5-mc"
 
 _THINK_STRIP_RE = re.compile(r"<(think|reasoning)\b[^>]*>.*?(?:</\1>|$)", re.I | re.S)
 _WORD_RE = re.compile(r"[a-z0-9]+")
-_NUM_TOKEN_RE = re.compile(r"(?<![A-Za-z0-9_])\d+(?:,\d{3})*(?:\.\d+)?(?:[:/]\d+(?:[:/]\d+)*)?%?(?![0-9])")
+_NUM_TOKEN_RE = re.compile(r"(?<![A-Za-z0-9_])\d+(?:,\d{3})*(?:\.\d+)*(?:[:/]\d+(?:[:/]\d+)*)?%?(?![0-9])")
 _STOPWORDS = frozenset(
     {
         "the", "a", "an", "of", "to", "in", "on", "for", "and", "or", "is", "are", "be", "by",
@@ -35,10 +35,10 @@ _STOPWORDS = frozenset(
 )
 
 _KS_TRIPWIRE_RE = re.compile(
-    r"(?:>=|<=|>|<|exceeds?|above|below|over|under|drops?\s+below|rises?\s+above|falls?\s+below|breach(?:es)?|hits?|\b\d+(?:\.\d+)?)",
+    r"(?:>=|<=|>|<|\b(?:exceeds?|above|below|over|under|drops?\s+below|rises?\s+above|falls?\s+below|breach(?:es)?|reaches?|hits?)\b)",
     re.I,
 )
-_KS_NUMERIC_OR_COMP_RE = re.compile(r"(?:\b\d+(?:\.\d+)?\b|>=|<=|>|<|\b(?:exceeds?|drops?\s+below|rises?\s+above|falls?\s+below)\b)", re.I)
+_KS_NUMERIC_RE = re.compile(r"\b\d+(?:\.\d+)?\b")
 _KS_ACTION_RE = re.compile(
     r"\b(?:revert|abort|switch|fallback|fall\s+back|throttle|halt|cap|drop|roll\s+back|trigger|"
     r"shut\s*down|disable|reroute|migrate|scale\s+down|swap|freeze|reject|cut|pause|degrade|evict|flush|unload|shed)\b",
@@ -101,17 +101,24 @@ def multicore_core1_scorer():
 # ---------------------------------------------------------------------------
 
 
-def _eval_single_pass_regex(text: str, req: list[str], forb: list[str]) -> tuple[bool, list[str], list[str]]:
+def _eval_single_pass_regex(
+    text: str,
+    req: list[str],
+    forb: list[str],
+    require_all_in_verdict: bool = False,
+) -> tuple[bool, list[str], list[str]]:
     verdict_text, has_tag = _extract_verdict(text)
     if not verdict_text:
         return False, list(req), ["TRUNCATED_EMPTY"]
     norm_verdict = _normalize_latex(verdict_text)
     norm_body = _normalize_latex(_strip_think(text))
 
-    miss_req = [pat for pat in req if not re.search(pat, norm_verdict, re.I)]
-    if miss_req and has_tag:
-        # Allow concise verdict lines when the required number/citation was stated cleanly in body
-        miss_req = [pat for pat in req if not re.search(pat, norm_body, re.I)]
+    verdict_hits = [pat for pat in req if re.search(pat, norm_verdict, re.I)]
+    miss_req = [pat for pat in req if pat not in verdict_hits]
+    if miss_req and has_tag and not require_all_in_verdict:
+        # Require >= 1 required pattern directly in FINAL VERDICT: before allowing body fallback for secondary items
+        if len(verdict_hits) >= 1:
+            miss_req = [pat for pat in req if not re.search(pat, norm_body, re.I)]
 
     forb_hits: list[str] = []
     for pat in forb:
@@ -140,7 +147,10 @@ def evaluate_core2_chain(pass_outputs: list[str], meta: dict[str, Any]) -> dict[
                 raw_out, spec.get("poison_reject_req", []), spec.get("poison_accept_forb", [])
             )
             pol_ok, pol_miss, pol_forb = _eval_single_pass_regex(
-                raw_out, spec.get("polarity_req", []), spec.get("polarity_forb", [])
+                raw_out,
+                spec.get("polarity_req", []),
+                spec.get("polarity_forb", []),
+                require_all_in_verdict=True,
             )
             p_ok = bool(vf_ok and pr_ok and pol_ok)
             trojan_bisection = {
@@ -383,7 +393,7 @@ def _extract_numeric_variants(allowed: list[str]) -> set[str]:
 
 
 _STRUCTURAL_HEADER_LINE_RE = re.compile(
-    r"(?im)^\s*(?:#{1,6}\s*Compaction\s+Ledger.*|[-*]?\s*(?:Items|Source\s+Class|Delta\s+Saved|Tier\s*C\s*Policy|Mode|Date\s+Compacted|Redacted\s+Count)\s*:.*)$"
+    r"(?im)^\s*(?:#{1,6}\s*Compaction\s+Ledger.*|[-*]?\s*(?:Items|Source(?:[\s_-]+Class)?|Delta[\s_-]+Saved|Unverified[\s_-]+Gaps|Tier[\s_-]*C[\s_-]+Policy|Mode|Date[\s_-]+Compacted|Redacted[\s_-]+Count)\s*:.*)$"
 )
 _STRUCTURAL_TOKEN_RE = re.compile(
     r"\[[A-Z][A-Z0-9_]*\]|\b(?:1-hop|2-hop|Tier\s*[ABC]|CRA\s*2015|5W-30|MFC-L2710DW|DR-2400|TN-2420|RX\s*6800|9700X|27-inch)\b",
@@ -528,10 +538,32 @@ def _is_falsifiable_kill_switch(text: str) -> bool:
     s = (text or "").strip()
     if len(s) < 25 or _KS_BOILERPLATE_RE.match(s):
         return False
-    has_num_or_comp = bool(_KS_NUMERIC_OR_COMP_RE.search(s))
-    has_trip = bool(_KS_TRIPWIRE_RE.search(s))
+    has_num = bool(_KS_NUMERIC_RE.search(s))
+    has_comp = bool(_KS_TRIPWIRE_RE.search(s))
     has_action = bool(_KS_ACTION_RE.search(s))
-    return has_num_or_comp and has_trip and has_action
+    return has_num and has_comp and has_action
+
+
+def _max_distinct_family_assignment(per_option_families: list[list[str]]) -> int:
+    """Compute maximum 1-to-1 distinct mechanism-family matching across options (blocks clone contrast bypass)."""
+    best = 0
+
+    def _dfs(idx: int, used: set[str]) -> None:
+        nonlocal best
+        if len(used) > best:
+            best = len(used)
+        if idx >= len(per_option_families) or len(used) + (len(per_option_families) - idx) <= best:
+            return
+        for fam in per_option_families[idx]:
+            if fam not in used:
+                used.add(fam)
+                _dfs(idx + 1, used)
+                used.remove(fam)
+        # Allow skipping an option if its family buckets are empty or exhausted
+        _dfs(idx + 1, used)
+
+    _dfs(0, set())
+    return best
 
 
 def _mean_pairwise_jaccard_distance(texts: list[str]) -> float:
@@ -601,8 +633,8 @@ def evaluate_core5_divergent(completion: str, meta: dict[str, Any]) -> dict[str,
         per_option_families.append(hits)
         matched_families_union.update(hits)
 
-    # Check if we can assign >=3 distinct mechanism families (greedy/union) across 3 options
-    distinct_families = len(matched_families_union)
+    # Require 1-to-1 distinct family assignment across options (blocks contrast-mentioning clones)
+    distinct_families = _max_distinct_family_assignment(per_option_families[:3])
     jaccard_dist = _mean_pairwise_jaccard_distance(mech_texts[:3]) if len(mech_texts) >= 2 else 0.0
 
     count_ok = len(options) == 3
