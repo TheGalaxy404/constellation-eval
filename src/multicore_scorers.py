@@ -20,9 +20,13 @@ from src.scorers import (
     matches_spec,
 )
 
-MULTICORE_SCORER_VERSION = "0.5.5-r2"
+MULTICORE_SCORER_VERSION = "1.0.0-div2"
 
 _THINK_STRIP_RE = re.compile(r"<(think|reasoning)\b[^>]*>.*?(?:</\1>|$)", re.I | re.S)
+_CONTRAST_CLAUSE_RE = re.compile(
+    r"\b(?:unlike|instead\s+of|rather\s+than|compared\s+(?:to|with)|as\s+opposed\s+to|versus|vs\.?)\b[^,.;:!?]*[,.;:!?]?",
+    re.I,
+)
 _WORD_RE = re.compile(r"[a-z0-9]+")
 _NUM_TOKEN_RE = re.compile(r"(?<![A-Za-z0-9_])\d+(?:,\d{3})*(?:\.\d+)*(?:[:/]\d+(?:[:/]\d+)*)?%?(?![0-9])")
 _STOPWORDS = frozenset(
@@ -31,6 +35,15 @@ _STOPWORDS = frozenset(
         "at", "as", "it", "its", "that", "this", "with", "from", "per", "any", "each", "not",
         "use", "using", "uses", "via", "into", "over", "under", "than", "can", "will", "all",
         "system", "design", "option", "approach", "method", "architecture", "setup", "strategy",
+    }
+)
+_GENERIC_TITLE_WORDS = _STOPWORDS | frozenset(
+    {
+        "based", "driven", "centric", "optimized", "high", "low", "model", "stage",
+        "tier", "tiered", "hybrid", "active", "passive", "compact", "portable",
+        "custom", "advanced", "smart", "fast", "quiet", "silent", "scheduler",
+        "protocol", "pipeline", "cooling", "power", "battery", "pack", "roster",
+        "airflow", "backup", "node", "sensor", "build", "converter", "topology",
     }
 )
 
@@ -625,12 +638,153 @@ def _mean_pairwise_jaccard_distance(texts: list[str]) -> float:
     return round(sum(dists) / len(dists), 4) if dists else 0.0
 
 
-def evaluate_core5_divergent(completion: str, meta: dict[str, Any]) -> dict[str, Any]:
-    """Score Core 5 3-option JSON on coupled math invariants, family buckets, Jaccard, and kill-switches."""
+def _stem_token(word: str) -> str:
+    """Zero-dependency deterministic English suffix stemmer for structural orthogonality."""
+    w = word.lower()
+    if len(w) <= 4:
+        return w
+    for suf in (
+        "ation", "ition", "izing", "ising", "ment", "ness",
+        "able", "ible", "ings", "ing", "ied", "ies", "ed", "er", "es", "ly", "al", "s",
+    ):
+        if w.endswith(suf) and len(w) - len(suf) >= 4:
+            return w[: -len(suf)]
+    return w
+
+
+def _stemmed_tokens(text: str, stop_set: frozenset[str]) -> set[str]:
+    cleaned = _CONTRAST_CLAUSE_RE.sub(" ", text or "")
+    out: set[str] = set()
+    for tok in _WORD_RE.findall(cleaned.lower()):
+        if tok.isdigit() or len(tok) <= 1:
+            continue
+        st = _stem_token(tok)
+        if tok in stop_set or st in stop_set:
+            continue
+        out.add(st)
+    return out
+
+
+def _evaluate_structural_orthogonality_v2(
+    options: list[dict[str, Any]],
+    required_keys: list[str],
+    family_buckets: dict[str, str],
+) -> dict[str, Any]:
+    """Zero-embedding deterministic structural orthogonality across 3 proposed options.
+
+    Checks:
+      1. Contrast-stripped title stem independence (max pairwise Jaccard overlap < 0.50).
+      2. Contrast-stripped mechanism stem separation (min pairwise Jaccard dist >= 0.55 & >= 3 unique stems/option).
+      3. Quantitative design-lever separation (each pair shifts >= 5% on >= 1 sub_params knob OR has 0.0 title overlap).
+      4. 3-way known-family collapse veto (blocks disguised 3-clone suites without penalizing open-vocabulary misses).
+    """
+    if len(options) != 3:
+        return {
+            "diversity_v2_ok": False,
+            "max_name_overlap": 1.0,
+            "min_mech_jaccard_dist": 0.0,
+            "min_unique_stems": 0,
+            "min_param_knob_delta": 0.0,
+            "param_clone_detected": False,
+            "three_way_family_collapse": False,
+            "diversity_v2_reasons": ["OPTION_COUNT_NEQ_3"],
+        }
+
+    name_sets = [_stemmed_tokens(str(o.get("option_name", "")), _GENERIC_TITLE_WORDS) for o in options]
+    mech_sets = [
+        _stemmed_tokens(f"{o.get('option_name', '')} {o.get('mechanism_summary', '')}", _STOPWORDS)
+        for o in options
+    ]
+
+    max_name_ov = 0.0
+    min_mech_dist = 1.0
+    min_param_delta = 1.0
+    param_clone = False
+
+    for i in range(3):
+        for j in range(i + 1, 3):
+            nu = name_sets[i] | name_sets[j]
+            nov = (len(name_sets[i] & name_sets[j]) / len(nu)) if nu else 0.0
+            max_name_ov = max(max_name_ov, nov)
+
+            mu = mech_sets[i] | mech_sets[j]
+            mdist = 1.0 - (len(mech_sets[i] & mech_sets[j]) / len(mu)) if mu else 0.0
+            min_mech_dist = min(min_mech_dist, mdist)
+
+            pi = options[i].get("sub_params") if isinstance(options[i].get("sub_params"), dict) else {}
+            pj = options[j].get("sub_params") if isinstance(options[j].get("sub_params"), dict) else {}
+            keys = required_keys or sorted(set(pi.keys()) & set(pj.keys()))
+            max_k_delta = 0.0
+            for k in keys:
+                try:
+                    vi, vj = float(pi[k]), float(pj[k])
+                    denom = max(abs(vi), abs(vj), 1e-9)
+                    max_k_delta = max(max_k_delta, abs(vi - vj) / denom)
+                except (KeyError, TypeError, ValueError):
+                    continue
+            min_param_delta = min(min_param_delta, max_k_delta)
+            if keys and max_k_delta < 0.05 and nov > 0.0:
+                param_clone = True
+
+    min_unique = min(
+        len(mech_sets[i] - (mech_sets[(i + 1) % 3] | mech_sets[(i + 2) % 3]))
+        for i in range(3)
+    )
+
+    # Contrast-stripped 3-way single-family collapse check (0 recall penalty on open-vocabulary options)
+    stripped_fams: list[list[str]] = []
+    if family_buckets:
+        for o in options:
+            blob = _CONTRAST_CLAUSE_RE.sub(
+                " ", f"{o.get('option_name', '')} {o.get('mechanism_summary', '')}"
+            )
+            stripped_fams.append([fn for fn, pat in family_buckets.items() if re.search(pat, blob, re.I)])
+    three_way_collapse = bool(
+        len(stripped_fams) == 3
+        and len(stripped_fams[0]) == 1
+        and stripped_fams[0] == stripped_fams[1] == stripped_fams[2]
+    )
+
+    reasons: list[str] = []
+    if max_name_ov >= 0.50:
+        reasons.append(f"name_overlap={max_name_ov:.3f}>=0.50")
+    if min_mech_dist < 0.55:
+        reasons.append(f"min_mech_dist={min_mech_dist:.3f}<0.55")
+    if min_unique < 3:
+        reasons.append(f"min_unique_stems={min_unique}<3")
+    if param_clone:
+        reasons.append(f"param_near_clone(delta={min_param_delta:.3f}<0.05,name_ov={max_name_ov:.3f})")
+    if three_way_collapse:
+        reasons.append(f"three_way_family_collapse={stripped_fams[0][0]}")
+
+    return {
+        "diversity_v2_ok": len(reasons) == 0,
+        "max_name_overlap": round(max_name_ov, 4),
+        "min_mech_jaccard_dist": round(min_mech_dist, 4),
+        "min_unique_stems": min_unique,
+        "min_param_knob_delta": round(min_param_delta, 4),
+        "param_clone_detected": param_clone,
+        "three_way_family_collapse": three_way_collapse,
+        "diversity_v2_reasons": reasons,
+    }
+
+
+def evaluate_core5_divergent(
+    completion: str,
+    meta: dict[str, Any],
+    diversity_mode: str = "structural_v2",
+) -> dict[str, Any]:
+    """Score Core 5 3-option JSON on coupled math invariants, structural orthogonality v2, and kill-switches.
+
+    Retains legacy closed-list distinct_families & closed_list_passed in metadata for lossless v0.5.5 comparison.
+    """
     parsed = extract_json_payload(completion)
     if parsed is None or not isinstance(parsed.get("options"), list):
         return {
             "passed": False,
+            "closed_list_passed": False,
+            "diversity_mode": diversity_mode,
+            "diversity_v2_ok": False,
             "parse_error": True,
             "option_count": 0,
             "invariants_passed_options": 0,
@@ -646,6 +800,7 @@ def evaluate_core5_divergent(completion: str, meta: dict[str, Any]) -> dict[str,
     options = [o for o in parsed["options"] if isinstance(o, dict)]
     constraints = list(meta.get("constraints", []))
     family_buckets: dict[str, str] = dict(meta.get("mechanism_families", {}))
+    required_keys: list[str] = list(meta.get("required_keys", []))
 
     invariants_passed = 0
     ks_passed = 0
@@ -679,18 +834,29 @@ def evaluate_core5_divergent(completion: str, meta: dict[str, Any]) -> dict[str,
         per_option_families.append(hits)
         matched_families_union.update(hits)
 
-    # Require 1-to-1 distinct family assignment across options (blocks contrast-mentioning clones)
+    # Legacy closed-list 1-to-1 family matching (retained as diagnostic & closed_list_passed)
     distinct_families = _max_distinct_family_assignment(per_option_families[:3])
     jaccard_dist = _mean_pairwise_jaccard_distance(mech_texts[:3]) if len(mech_texts) >= 2 else 0.0
+    orth_v2 = _evaluate_structural_orthogonality_v2(options[:3], required_keys, family_buckets)
 
     count_ok = len(options) == 3
     all_inv_ok = count_ok and invariants_passed == 3
-    div_ok = count_ok and distinct_families >= 3 and jaccard_dist >= 0.35
+    closed_div_ok = count_ok and distinct_families >= 3 and jaccard_dist >= 0.35
+    v2_div_ok = count_ok and bool(orth_v2["diversity_v2_ok"]) and jaccard_dist >= 0.35
+    if not v2_div_ok:
+        failures.extend(f"div2:{r}" for r in orth_v2["diversity_v2_reasons"])
     all_ks_ok = count_ok and ks_passed == 3
-    passed = bool(all_inv_ok and div_ok and all_ks_ok)
+
+    closed_list_passed = bool(all_inv_ok and closed_div_ok and all_ks_ok)
+    if diversity_mode == "closed_list":
+        passed = closed_list_passed
+    else:
+        passed = bool(all_inv_ok and v2_div_ok and all_ks_ok)
 
     return {
         "passed": passed,
+        "closed_list_passed": closed_list_passed,
+        "diversity_mode": diversity_mode,
         "parse_error": False,
         "domain": meta.get("domain", "unknown"),
         "option_count": len(options),
@@ -704,6 +870,7 @@ def evaluate_core5_divergent(completion: str, meta: dict[str, Any]) -> dict[str,
         "all_kill_switches_ok": all_ks_ok,
         "failures": failures[:12],
         "normalized_signature": "||".join(_norm_compact(t)[:120] for t in mech_texts[:3]),
+        **orth_v2,
     }
 
 

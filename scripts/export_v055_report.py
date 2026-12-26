@@ -280,6 +280,11 @@ def summarize_records(
                     rb["flags"]["completed_preserve_hits"] += int(meta.get("must_preserve_hits", 0))
                     extra_flags["completed_preserve_total"] += int(meta.get("must_preserve_total", 0))
                     rb["flags"]["completed_preserve_total"] += int(meta.get("must_preserve_total", 0))
+            if "all_invariants_ok" in meta:
+                for ck in ("all_invariants_ok", "diversity_v2_ok", "all_kill_switches_ok", "closed_list_passed"):
+                    if meta.get(ck):
+                        extra_flags[ck] += 1
+                        rb["flags"][ck] += 1
             if "normalized_signature" in meta and float(meta.get("temperature") or 0.0) >= 0.5:
                 seed_i = int(meta.get("seed") or 0)
                 core5_sigs[str(s.get("id"))][seed_i] = str(meta["normalized_signature"])

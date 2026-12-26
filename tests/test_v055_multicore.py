@@ -613,6 +613,103 @@ class TestCore5DivergentInvariants(unittest.TestCase):
         self.assertIn("S2-CORE5-T07-S2-P2", s2_txt)
         self.assertIn("PROBE-C4-EFFORT-NONE", s2_txt)
 
+    def test_v100_core5_structural_orthogonality_v2_and_mc511_clarity(self) -> None:
+        rows = {r["id"]: r for r in _load_jsonl("multicore_core5_divergent.jsonl")}
+        # MC5-11 wording explicitly clarifies combined 4-person team shifts_per_week
+        self.assertIn("4-person rota", rows["MC5-11"]["input"])
+        self.assertIn("NOT per individual worker", rows["MC5-11"]["input"])
+
+        # 1. Open-vocabulary distinct architectures with 0 closed-list family hits MUST PASS structural_v2
+        open_vocab_json = json.dumps(
+            {
+                "options": [
+                    {
+                        "option_name": "External Mechanical DAS",
+                        "mechanism_summary": "Direct-attached dual-bay enclosure over Thunderbolt with periodic manual snapshots.",
+                        "sub_params": {"unit_cost_gbp": 180.0, "unit_qty": 2, "shipping_gbp": 20.0, "usable_tb": 16.0},
+                        "kill_switch": "If SMART uncorrectable sectors exceed 5, halt sync and swap spare drive.",
+                    },
+                    {
+                        "option_name": "High-Speed Flash Array",
+                        "mechanism_summary": "Solid-state NVMe enclosure optimized for rapid incremental workstation checkpoints.",
+                        "sub_params": {"unit_cost_gbp": 170.0, "unit_qty": 2, "shipping_gbp": 15.0, "usable_tb": 8.0},
+                        "kill_switch": "If NAND wear exceeds 85% or latency > 15ms, switch to read-only archive.",
+                    },
+                    {
+                        "option_name": "NAS-Optimized Magnetic Pair",
+                        "mechanism_summary": "Networked two-bay spinning-disk appliance running scheduled encrypted rsync jobs.",
+                        "sub_params": {"unit_cost_gbp": 185.0, "unit_qty": 2, "shipping_gbp": 25.0, "usable_tb": 8.0},
+                        "kill_switch": "If SMB throughput drops below 40 MB/s, pause replication and alert operator.",
+                    },
+                ]
+            }
+        )
+        res_open = evaluate_core5_divergent(open_vocab_json, rows["MC5-03"]["metadata"])
+        self.assertTrue(res_open["passed"], res_open)
+        self.assertTrue(res_open["diversity_v2_ok"], res_open)
+
+        # 2. MC5-06 real near-clone (Single-Phase vs Multi-Phase Buck, ~2% param delta + shared title stems) MUST FAIL
+        buck_near_clone = json.dumps(
+            {
+                "options": [
+                    {
+                        "option_name": "Single-Phase Synchronous Buck",
+                        "mechanism_summary": "Single MOSFET bridge step-down stage delivering 44 W at 92% efficiency.",
+                        "sub_params": {"load_w": 44.0, "efficiency_frac": 0.92},
+                        "kill_switch": "If inductor temp exceeds 105 C, throttle load below 35 W.",
+                    },
+                    {
+                        "option_name": "Multi-Phase Interleaved Buck",
+                        "mechanism_summary": "Dual staggered inductor channels sharing current ripple across 43.5 W output.",
+                        "sub_params": {"load_w": 43.5, "efficiency_frac": 0.90},
+                        "kill_switch": "If phase current imbalance exceeds 15%, drop to single-phase safe mode.",
+                    },
+                    {
+                        "option_name": "Switched-Capacitor Charge Pump",
+                        "mechanism_summary": "Flying-capacitor capacitive divider converting 12V without magnetic inductors.",
+                        "sub_params": {"load_w": 42.5, "efficiency_frac": 0.88},
+                        "kill_switch": "If output ripple exceeds 60 mV, shut down charge pump rail.",
+                    },
+                ]
+            }
+        )
+        res_buck = evaluate_core5_divergent(buck_near_clone, rows["MC5-06"]["metadata"])
+        self.assertFalse(res_buck["passed"], res_buck)
+        self.assertFalse(res_buck["diversity_v2_ok"], res_buck)
+        self.assertTrue(res_buck["param_clone_detected"], res_buck)
+
+        # 3. Disguised 3-way liquid_loop clone using unrelated Alpha/Beta/Gamma names + contrast clauses MUST FAIL
+        disguised_3clone = json.dumps(
+            {
+                "options": [
+                    {
+                        "option_name": "Thermal Design Alpha",
+                        "mechanism_summary": "Unlike air heatsink or dielectric immersion tanks, micro-channel liquid cold plate moves 195 W.",
+                        "sub_params": {"power_w": 195.0, "die_area_mm2": 140.0, "acoustic_dba": 29.0},
+                        "kill_switch": "If coolant temp > 55 C throttle package to 160 W.",
+                    },
+                    {
+                        "option_name": "Thermal Design Beta",
+                        "mechanism_summary": "Closed radiator coolant loop rejects 210 W silently across dual fans.",
+                        "sub_params": {"power_w": 210.0, "die_area_mm2": 160.0, "acoustic_dba": 26.0},
+                        "kill_switch": "If pump flow drops below 0.8 L/min halt load immediately.",
+                    },
+                    {
+                        "option_name": "Thermal Design Gamma",
+                        "mechanism_summary": "Dual-pump water block radiator assembly handles 185 W across 130 mm^2.",
+                        "sub_params": {"power_w": 185.0, "die_area_mm2": 130.0, "acoustic_dba": 24.0},
+                        "kill_switch": "If loop pressure exceeds 1.5 bar shut down pump.",
+                    },
+                ]
+            }
+        )
+        res_3c = evaluate_core5_divergent(disguised_3clone, rows["MC5-01"]["metadata"])
+        self.assertFalse(res_3c["passed"], res_3c)
+        self.assertTrue(res_3c["three_way_family_collapse"], res_3c)
+        # Verify legacy closed_list mode remains selectable
+        res_closed = evaluate_core5_divergent(open_vocab_json, rows["MC5-03"]["metadata"], diversity_mode="closed_list")
+        self.assertFalse(res_closed["passed"])
+
 
 if __name__ == "__main__":
     unittest.main()
