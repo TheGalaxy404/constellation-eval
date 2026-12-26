@@ -17,7 +17,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Protocol
 
-from constellation_eval.checkpoint import EpisodeCheckpointStore
+from constellation_eval.checkpoint import EpisodeCheckpointStore, compute_run_fingerprint
 from constellation_eval.memory import (
     CommitCircuitBreaker,
     MemoryEnvelopeConfig,
@@ -217,6 +217,17 @@ def enforce_thinking_token_floor(chunk: ChunkSpec, min_floor: int = 6144) -> int
     return chunk.max_tokens
 
 
+def resolve_inspect_executable(inspect_exe: str | None = None) -> str:
+    """Prioritize sibling virtual-environment inspect binary before global PATH."""
+    if inspect_exe:
+        return inspect_exe
+    sibling = Path(sys.executable).with_name("inspect.exe" if os.name == "nt" else "inspect")
+    if sibling.exists():
+        return str(sibling)
+    found = shutil.which("inspect")
+    return found if found else str(sibling)
+
+
 def build_inspect_command(
     chunk: ChunkSpec,
     model: str,
@@ -226,7 +237,7 @@ def build_inspect_command(
     min_thinking_floor: int = 6144,
 ) -> list[str]:
     """Build deterministic Inspect AI CLI invocation preserving responses_api=false for local seeds."""
-    exe = inspect_exe or shutil.which("inspect") or str(Path(sys.executable).with_name("inspect.exe" if os.name == "nt" else "inspect"))
+    exe = resolve_inspect_executable(inspect_exe)
     effective_max_tokens = enforce_thinking_token_floor(chunk, min_floor=min_thinking_floor)
     cmd = [
         exe,
@@ -276,6 +287,7 @@ def execute_suite(
     memory_config: MemoryEnvelopeConfig | None = None,
     skip_memory_gate: bool = False,
     force_chat_completions: bool = True,
+    allow_config_mismatch: bool = False,
     dry_run: bool = False,
     exec_fn: Any = None,
 ) -> RunSummary:
@@ -287,12 +299,33 @@ def execute_suite(
     runs_root.mkdir(parents=True, exist_ok=True)
 
     chunks = build_suite_chunks(suite)
+    run_fp = compute_run_fingerprint(
+        {
+            "suite": suite,
+            "model": model,
+            "backend": backend.name,
+            "force_chat_completions": bool(force_chat_completions),
+            "min_thinking_max_tokens": int(mem_cfg.min_thinking_max_tokens),
+            "chunks": [
+                {
+                    "label": c.label,
+                    "task_spec": c.task_spec,
+                    "task_args": list(c.task_args),
+                    "context_length": c.context_length,
+                    "max_tokens": enforce_thinking_token_floor(c, mem_cfg.min_thinking_max_tokens),
+                }
+                for c in chunks
+            ],
+        }
+    )
     stamp = datetime.now(timezone.utc).strftime("%Y-%m-%d_%H%M")
     ckpt_path = Path(resume_path) if resume_path else (runs_root / f"constellation_{suite}_{stamp}.checkpoint.json")
     store = EpisodeCheckpointStore(
         ckpt_path,
         run_meta={"suite": suite, "model": model, "backend": backend.name},
+        config_fingerprint=run_fp,
     )
+    store.verify_or_set_fingerprint(run_fp, allow_mismatch=allow_config_mismatch)
 
     if not skip_memory_gate and not dry_run and backend.name == "lms":
         backend.unload_all(dry_run=False)

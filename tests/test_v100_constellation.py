@@ -25,6 +25,7 @@ from constellation_eval import (
     VentedScratchpad,
     __version__,
     check_memory_preflight,
+    parse_windows_paging_files,
     probe_memory_snapshot,
 )
 from constellation_eval.cli import build_parser, inspect_episode
@@ -35,7 +36,9 @@ from constellation_eval.runner import (
     build_suite_chunks,
     enforce_thinking_token_floor,
     execute_suite,
+    resolve_inspect_executable,
 )
+from src.in_between_layer import RuleVersionRecord, SideRegister
 
 
 class TestMemoryGovernance(unittest.TestCase):
@@ -92,6 +95,68 @@ class TestMemoryGovernance(unittest.TestCase):
         self.assertTrue(bool(snap.platform_name))
         self.assertIn("RAM=", snap.summary_line())
 
+    def test_preflight_honors_explicit_overrides_and_windows_pagingfiles_ceiling(self) -> None:
+        # [MG-C #1] Bounded min/max Windows pagefile (c:\pagefile.sys 7000 16000) -> 31.66 + 15.625 = 47.285 -> 47.28 GB
+        max_com, is_dyn = parse_windows_paging_files([r"c:\pagefile.sys 7000 16000"], ram_total_gb=31.66)
+        self.assertFalse(is_dyn)
+        self.assertAlmostEqual(max_com or 0.0, 47.28, places=2)
+
+        # Clean idle launch (23.44 / 38.49 GB allocated, 47.29 GB configured max -> 23.85 GB eff_free >= 21.0 GB) PASSES
+        idle_win = MemorySnapshot(
+            platform_name="Windows",
+            ram_total_gb=31.66,
+            ram_used_gb=12.0,
+            ram_free_gb=19.66,
+            commit_total_gb=38.49,
+            commit_used_gb=23.44,
+            commit_free_gb=15.05,
+            commit_max_gb=47.29,
+            vram_used_gb=1.40,
+            vram_total_gb=16.0,
+        )
+        self.assertTrue(check_memory_preflight(idle_win, context_length=12288).ok)
+        self.assertIn("max=47.29GB", idle_win.summary_line())
+
+        # Circuit breaker evaluates against 47.29 GB max (35 GB = 74% -> NO premature trip; 42.5 GB = 89.9% -> TRIPS)
+        breaker = CommitCircuitBreaker(MemoryEnvelopeConfig(commit_breaker_ratio=0.88))
+        snap_35 = MemorySnapshot("Windows", commit_total_gb=38.49, commit_used_gb=35.0, commit_free_gb=3.49, commit_max_gb=47.29)
+        self.assertFalse(breaker.evaluate("mid", snapshot=snap_35)[0])
+        snap_425 = MemorySnapshot("Windows", commit_total_gb=44.0, commit_used_gb=42.5, commit_free_gb=1.5, commit_max_gb=47.29)
+        self.assertTrue(breaker.evaluate("peak", snapshot=snap_425)[0])
+
+        # [P1-1] Explicit min_commit_headroom_gb override honored in BOTH directions (lower at -c 12288 & higher at -c 8192)
+        tight_com = MemorySnapshot(
+            platform_name="Windows",
+            ram_total_gb=31.66,
+            ram_used_gb=17.0,
+            ram_free_gb=14.66,
+            commit_total_gb=38.49,
+            commit_used_gb=28.59,
+            commit_free_gb=9.90,
+            commit_max_gb=38.49,
+        )
+        res_low_override = check_memory_preflight(
+            tight_com,
+            config=MemoryEnvelopeConfig(min_commit_headroom_gb=5.0),
+            context_length=12288,
+            require_vram=False,
+        )
+        self.assertTrue(res_low_override.ok, res_low_override.errors)
+
+        res_high_override = check_memory_preflight(
+            idle_win,
+            config=MemoryEnvelopeConfig(min_commit_headroom_gb=25.0),
+            context_length=8192,
+            require_vram=False,
+        )
+        self.assertFalse(res_high_override.ok)
+        self.assertIn("required 25.00 GB", res_high_override.errors[0])
+
+        # System-managed dynamic pagefile ('?:\pagefile.sys' / '0 0') sets is_dynamic=True
+        dyn_com, dyn_flag = parse_windows_paging_files([r"?:\pagefile.sys"], ram_total_gb=32.0, disk_free_gb_fn=lambda _: 120.0)
+        self.assertTrue(dyn_flag)
+        self.assertGreater(dyn_com or 0.0, 48.0)
+
 
 class TestCheckpointAndRunner(unittest.TestCase):
     def test_atomic_checkpoint_resume_and_stale_log_recheck(self) -> None:
@@ -114,6 +179,11 @@ class TestCheckpointAndRunner(unittest.TestCase):
             # Removing the sealed log invalidates completion so --resume re-runs cleanly
             fake_log.unlink()
             self.assertFalse(reloaded.is_chunk_done("SMOKE-CORE1-A3", verify_log_exists=True))
+
+            # [P2-1] Empty log_path MUST fail closed when verify_log_exists=True
+            reloaded.record_chunk_success("EMPTY-LOG-CHUNK", None, elapsed_s=1.0)
+            self.assertFalse(reloaded.is_chunk_done("EMPTY-LOG-CHUNK", verify_log_exists=True))
+            self.assertTrue(reloaded.is_chunk_done("EMPTY-LOG-CHUNK", verify_log_exists=False))
 
     def test_runner_plans_thinking_floor_and_idempotent_resume(self) -> None:
         self.assertEqual(__version__, "1.0.0")
@@ -172,12 +242,38 @@ class TestCheckpointAndRunner(unittest.TestCase):
             self.assertEqual(summary2.skipped_resumed, 5)
             self.assertEqual(len(calls), 5)
 
+            # [MG-C #2] Resuming with mismatched model/suite/flags MUST raise ValueError unless explicitly allowed
+            with self.assertRaises(ValueError):
+                execute_suite(
+                    suite="smoke",
+                    model="openai/different-model",
+                    backend=ExternalBackend(),
+                    logs_dir=logs_dir,
+                    runs_dir=runs_dir,
+                    resume_path=ckpt,
+                    skip_memory_gate=True,
+                    exec_fn=fake_exec,
+                )
+
+            # [P2-1] Sibling venv inspect binary is prioritized over global PATH
+            resolved_exe = Path(resolve_inspect_executable())
+            sibling = Path(sys.executable).with_name("inspect.exe" if sys.platform.startswith("win") else "inspect")
+            if sibling.exists():
+                self.assertEqual(resolved_exe.resolve(), sibling.resolve())
+
     def test_cli_parser_and_offline_episode_inspector(self) -> None:
         parser = build_parser()
         ns = parser.parse_args(["run", "--suite", "smoke", "--backend", "external", "--dry-run"])
         self.assertEqual(ns.suite, "smoke")
         self.assertEqual(ns.backend, "external")
         self.assertTrue(ns.dry_run)
+
+        # [P1-1] Verify run CLI exposes --min-commit-headroom-gb and --max-idle-vram-gb
+        ns_run = parser.parse_args(
+            ["run", "--suite", "smoke", "--min-commit-headroom-gb", "12.5", "--max-idle-vram-gb", "2.0", "--dry-run"]
+        )
+        self.assertEqual(ns_run.min_commit_headroom_gb, 12.5)
+        self.assertEqual(ns_run.max_idle_vram_gb, 2.0)
 
         # Offline episode lookup against sealed logs (gracefully handles empty/present logs)
         logs_dir = ROOT_DIR / "logs"
@@ -213,6 +309,36 @@ class TestDualPathRuntimeAndColdCritic(unittest.TestCase):
         rendered = gov_sess.scratchpad.render_context()
         self.assertIn("ANNEX_II", rendered)
         self.assertNotIn("Clause 12 text", rendered)
+
+        # [MG-C #3] DualPathSession(GOVERNED) directly accepts SideRegister with zero wrapper glue
+        reg = SideRegister()
+        gov_sess.attach_side_register(reg)
+        r1 = gov_sess.validate(
+            {
+                "record": RuleVersionRecord(
+                    clause_uid="SYN_THERM::max_temp",
+                    doc_id="SYN_CODE_2022",
+                    effective_date="2022-01-01",
+                    threshold_signature="105C",
+                    summary_text="Max ceiling 105C",
+                )
+            }
+        )
+        self.assertEqual(r1["status"], "INSERTED")
+        r2 = gov_sess.validate(
+            {
+                "clause_uid": "SYN_THERM::max_temp",
+                "doc_id": "SYN_CODE_2026",
+                "effective_date": "2026-01-01",
+                "threshold_signature": "95C",
+                "summary_text": "Max ceiling 95C",
+                "explicitly_amends": ["SYN_THERM::max_temp"],
+            }
+        )
+        self.assertEqual(r2["status"], "SUPERSEDED_CLEAN")
+        # PASSTHROUGH remains unmodified even if SideRegister is attached
+        raw_sess.attach_side_register(SideRegister())
+        self.assertEqual(raw_sess.validate({"clause_uid": "X"})["status"], "PASSTHROUGH_UNMODIFIED")
 
     def test_quiescent_7_exchange_cold_critic_arms_holds_fires_and_strips_prose(self) -> None:
         critic = QuiescentColdCritic(

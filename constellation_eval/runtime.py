@@ -13,6 +13,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from enum import Enum
+from types import SimpleNamespace
 from typing import Any, Callable
 
 
@@ -250,6 +251,48 @@ class DualPathSession:
     pii_policy: PiiThinkingPolicy = field(default_factory=PiiThinkingPolicy)
     scratchpad: VentedScratchpad = field(default_factory=VentedScratchpad)
     cold_critic: QuiescentColdCritic | None = None
+    deterministic_validator: Callable[[dict[str, Any]], dict[str, Any]] | None = None
+    side_register: Any = None
+
+    def attach_side_register(self, register: Any) -> None:
+        """Attach a SideRegister-compatible instance (e.g. src.in_between_layer.SideRegister) with zero glue."""
+        if not hasattr(register, "upsert_rule_version"):
+            raise TypeError("register must expose upsert_rule_version(...)")
+        self.side_register = register
+
+    def validate(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Run attached deterministic validator or SideRegister gate strictly in GOVERNED mode."""
+        if self.mode == DualPathMode.PASSTHROUGH:
+            return {"mode": self.mode.value, "validated": False, "status": "PASSTHROUGH_UNMODIFIED"}
+        if self.deterministic_validator is not None:
+            res = dict(self.deterministic_validator(payload))
+            res.setdefault("mode", self.mode.value)
+            res.setdefault("validated", True)
+            return res
+        if self.side_register is not None and ("record" in payload or "clause_uid" in payload):
+            if "record" in payload:
+                incoming = payload["record"]
+            else:
+                amends = payload.get("explicitly_amends")
+                if amends is None and payload.get("supersedes"):
+                    amends = [str(payload["supersedes"])]
+                incoming = SimpleNamespace(
+                    clause_uid=str(payload["clause_uid"]),
+                    doc_id=str(payload.get("doc_id", "runtime")),
+                    effective_date=str(payload.get("effective_date", "2026-01-01")),
+                    threshold_signature=str(payload.get("threshold_signature", "")),
+                    summary_text=str(payload.get("summary_text", payload.get("text", ""))),
+                    explicitly_amends=list(amends or []),
+                )
+            audit = self.side_register.upsert_rule_version(incoming)
+            return {
+                "mode": self.mode.value,
+                "validated": True,
+                "status": str(getattr(audit, "status", audit)),
+                "notes": str(getattr(audit, "notes", "")),
+                "result": audit,
+            }
+        return {"mode": self.mode.value, "validated": False, "status": "NO_VALIDATOR_ATTACHED"}
 
     def prepare_prompt(self, user_prompt: str) -> str:
         if self.mode == DualPathMode.PASSTHROUGH:

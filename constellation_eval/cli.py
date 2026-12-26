@@ -119,6 +119,11 @@ def _cmd_run(args: argparse.Namespace) -> int:
             print(f"  - {c.label} (-c {c.context_length}, max_tokens={c.max_tokens}): {' '.join(cmd)}")
         return 0
 
+    mem_cfg = MemoryEnvelopeConfig(
+        max_idle_vram_gb=args.max_idle_vram_gb,
+        min_free_ram_gb=args.min_free_ram_gb,
+        min_commit_headroom_gb=args.min_commit_headroom_gb,
+    )
     summary = execute_suite(
         suite=args.suite,
         model=args.model,
@@ -128,8 +133,10 @@ def _cmd_run(args: argparse.Namespace) -> int:
         logs_dir=Path(args.logs_dir) if args.logs_dir else None,
         runs_dir=Path(args.runs_dir) if args.runs_dir else None,
         resume_path=Path(args.resume) if args.resume else None,
+        memory_config=mem_cfg,
         skip_memory_gate=bool(args.skip_memory_gate),
         force_chat_completions=not args.allow_responses_api,
+        allow_config_mismatch=bool(args.allow_resume_mismatch),
         dry_run=False,
     )
     print(
@@ -187,7 +194,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_pre.add_argument("--context-length", type=int, default=12288)
     p_pre.add_argument("--max-idle-vram-gb", type=float, default=1.75)
     p_pre.add_argument("--min-free-ram-gb", type=float, default=6.0)
-    p_pre.add_argument("--min-commit-headroom-gb", type=float, default=21.0)
+    p_pre.add_argument(
+        "--min-commit-headroom-gb",
+        type=float,
+        default=None,
+        help="Explicit commit headroom floor in GB (defaults to context-length estimate).",
+    )
     p_pre.add_argument("--no-vram", action="store_true", help="Skip dedicated VRAM probe (e.g. cloud API runs).")
     p_pre.set_defaults(func=_cmd_preflight)
 
@@ -205,6 +217,15 @@ def build_parser() -> argparse.ArgumentParser:
     p_run.add_argument("--logs-dir", default="")
     p_run.add_argument("--runs-dir", default="")
     p_run.add_argument("--resume", default="", help="Path to an existing atomic .checkpoint.json manifest.")
+    p_run.add_argument("--allow-resume-mismatch", action="store_true", help="Allow resuming across changed CLI flags.")
+    p_run.add_argument("--max-idle-vram-gb", type=float, default=1.75)
+    p_run.add_argument("--min-free-ram-gb", type=float, default=6.0)
+    p_run.add_argument(
+        "--min-commit-headroom-gb",
+        type=float,
+        default=None,
+        help="Explicit commit headroom floor in GB (defaults to context-length estimate).",
+    )
     p_run.add_argument("--skip-memory-gate", action="store_true")
     p_run.add_argument("--allow-responses-api", action="store_true", help="Omit -M responses_api=false.")
     p_run.add_argument("--dry-run", action="store_true")

@@ -2,7 +2,8 @@
 
 Writes strictly via <state_path>.tmp -> flush + fsync -> os.replace() so a driver
 reset (TDR), OOM, or user interrupt never corrupts the checkpoint manifest or requires
-manual partial-stub cleanup on resume.
+manual partial-stub cleanup on resume. Enforces SHA-256 config fingerprinting on resume
+so changed CLI flags cannot silently stitch mismatched chunks together.
 """
 
 from __future__ import annotations
@@ -27,10 +28,21 @@ def _file_sha256_prefix(path: Path, n: int = 16) -> str:
     return h.hexdigest()[:n].upper()
 
 
+def compute_run_fingerprint(config_payload: dict[str, Any], n: int = 16) -> str:
+    """Compute canonical SHA-256 prefix over run configuration to guard --resume consistency."""
+    encoded = json.dumps(config_payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()[:n].upper()
+
+
 class EpisodeCheckpointStore:
     """Atomic JSON checkpoint manifest tracking completed chunks and episode IDs."""
 
-    def __init__(self, state_path: Path, run_meta: dict[str, Any] | None = None) -> None:
+    def __init__(
+        self,
+        state_path: Path,
+        run_meta: dict[str, Any] | None = None,
+        config_fingerprint: str = "",
+    ) -> None:
         self.state_path = Path(state_path)
         self.state_path.parent.mkdir(parents=True, exist_ok=True)
         if self.state_path.exists():
@@ -40,12 +52,27 @@ class EpisodeCheckpointStore:
                 "schema_version": "1.0.0",
                 "created_utc": _utc_now_iso(),
                 "updated_utc": _utc_now_iso(),
+                "config_fingerprint": str(config_fingerprint),
                 "run_meta": dict(run_meta or {}),
                 "completed_chunks": {},
                 "failed_chunks": {},
                 "completed_episode_ids": [],
             }
             self.save()
+
+    def verify_or_set_fingerprint(self, expected_fingerprint: str, allow_mismatch: bool = False) -> None:
+        """Fail closed on --resume if the manifest's config_fingerprint differs from current CLI args."""
+        existing = str(self.state.get("config_fingerprint") or "")
+        if not existing:
+            self.state["config_fingerprint"] = str(expected_fingerprint)
+            self.save()
+            return
+        if existing != str(expected_fingerprint) and not allow_mismatch:
+            raise ValueError(
+                f"Checkpoint config fingerprint mismatch on --resume: manifest={existing} != "
+                f"current={expected_fingerprint}. Use matching suite/model/backend/chunk flags "
+                "or pass --allow-resume-mismatch explicitly."
+            )
 
     def save(self) -> None:
         """Persist manifest atomically via sibling .tmp file and os.replace()."""
@@ -59,13 +86,13 @@ class EpisodeCheckpointStore:
         os.replace(tmp_path, self.state_path)
 
     def is_chunk_done(self, label: str, verify_log_exists: bool = True) -> bool:
-        """Return True iff label succeeded and its sealed log artifact is still present."""
+        """Return True iff label succeeded and (when verify_log_exists) its sealed log exists on disk."""
         entry = (self.state.get("completed_chunks") or {}).get(label)
         if not entry:
             return False
         if verify_log_exists:
-            log_p = entry.get("log_path")
-            if log_p and not Path(log_p).exists():
+            log_p = str(entry.get("log_path") or "").strip()
+            if not log_p or not Path(log_p).exists():
                 return False
         return True
 
@@ -102,7 +129,7 @@ class EpisodeCheckpointStore:
     def completed_log_paths(self) -> list[Path]:
         out: list[Path] = []
         for entry in (self.state.get("completed_chunks") or {}).values():
-            lp = entry.get("log_path")
+            lp = str(entry.get("log_path") or "").strip()
             if lp and Path(lp).exists():
                 out.append(Path(lp))
         return sorted(out)

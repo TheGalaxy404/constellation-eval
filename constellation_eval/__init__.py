@@ -6,7 +6,7 @@ and frozen v0.5.4 / v0.5.5 evaluators with zero modifications to sealed baseline
 
 from __future__ import annotations
 
-from constellation_eval.checkpoint import EpisodeCheckpointStore
+from constellation_eval.checkpoint import EpisodeCheckpointStore, compute_run_fingerprint
 from constellation_eval.memory import (
     CommitCircuitBreaker,
     MemoryEnvelopeConfig,
@@ -14,6 +14,7 @@ from constellation_eval.memory import (
     PreflightResult,
     check_memory_preflight,
     estimate_required_commit_headroom_gb,
+    parse_windows_paging_files,
     probe_memory_snapshot,
 )
 from constellation_eval.runtime import (
@@ -45,6 +46,8 @@ __all__ = [
     "ScratchpadTombstone",
     "VentedScratchpad",
     "check_memory_preflight",
+    "compute_run_fingerprint",
     "estimate_required_commit_headroom_gb",
+    "parse_windows_paging_files",
     "probe_memory_snapshot",
 ]

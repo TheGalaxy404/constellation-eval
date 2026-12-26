@@ -1,8 +1,8 @@
 """Cross-platform three-axis memory governance (Physical RAM, OS Commit, Dedicated VRAM).
 
-Zero external dependencies: uses native Win32 GlobalMemoryStatusEx on Windows and
-/proc/meminfo on Linux to deliver sub-millisecond second-zero pre-flight checks and
-mid-run commit circuit-breaking discovered during v0.5.5 local GPU sweeps.
+Zero external dependencies: uses native Win32 GlobalMemoryStatusEx + HKLM PagingFiles
+configured ceiling on Windows and /proc/meminfo on Linux to deliver sub-millisecond
+second-zero pre-flight checks and mid-run commit circuit-breaking.
 """
 
 from __future__ import annotations
@@ -27,13 +27,29 @@ class MemorySnapshot:
     commit_total_gb: float | None = None
     commit_used_gb: float | None = None
     commit_free_gb: float | None = None
+    commit_max_gb: float | None = None
+    pagefile_is_dynamic: bool = False
     vram_used_gb: float | None = None
     vram_total_gb: float | None = None
 
     @property
+    def effective_commit_total_gb(self) -> float | None:
+        if self.commit_total_gb is not None and self.commit_max_gb is not None:
+            return round(max(self.commit_total_gb, self.commit_max_gb), 2)
+        return self.commit_max_gb if self.commit_max_gb is not None else self.commit_total_gb
+
+    @property
+    def effective_commit_free_gb(self) -> float | None:
+        eff_tot = self.effective_commit_total_gb
+        if eff_tot is not None and self.commit_used_gb is not None:
+            return round(max(0.0, eff_tot - self.commit_used_gb), 2)
+        return self.commit_free_gb
+
+    @property
     def commit_ratio(self) -> float | None:
-        if self.commit_total_gb and self.commit_total_gb > 0 and self.commit_used_gb is not None:
-            return round(self.commit_used_gb / self.commit_total_gb, 4)
+        eff_tot = self.effective_commit_total_gb
+        if eff_tot and eff_tot > 0 and self.commit_used_gb is not None:
+            return round(self.commit_used_gb / eff_tot, 4)
         return None
 
     def summary_line(self) -> str:
@@ -42,11 +58,19 @@ class MemorySnapshot:
             if self.ram_total_gb is not None and self.ram_used_gb is not None and self.ram_free_gb is not None
             else "RAM=n/a"
         )
-        com_s = (
-            f"COMMIT={self.commit_used_gb:.2f}/{self.commit_total_gb:.2f}GB (free={self.commit_free_gb:.2f}GB)"
-            if self.commit_total_gb is not None and self.commit_used_gb is not None and self.commit_free_gb is not None
-            else "COMMIT=n/a"
-        )
+        eff_tot = self.effective_commit_total_gb
+        eff_free = self.effective_commit_free_gb
+        if self.commit_total_gb is not None and self.commit_used_gb is not None and eff_free is not None:
+            if eff_tot is not None and eff_tot > self.commit_total_gb + 0.05:
+                dyn = ", dynamic" if self.pagefile_is_dynamic else ""
+                com_s = (
+                    f"COMMIT={self.commit_used_gb:.2f}/{self.commit_total_gb:.2f}GB "
+                    f"(max={eff_tot:.2f}GB{dyn}, eff_free={eff_free:.2f}GB)"
+                )
+            else:
+                com_s = f"COMMIT={self.commit_used_gb:.2f}/{self.commit_total_gb:.2f}GB (free={eff_free:.2f}GB)"
+        else:
+            com_s = "COMMIT=n/a"
         if self.vram_used_gb is not None:
             vram_s = (
                 f"VRAM={self.vram_used_gb:.2f}/{self.vram_total_gb:.2f}GB"
@@ -64,7 +88,7 @@ class MemoryEnvelopeConfig:
 
     max_idle_vram_gb: float = 1.75
     min_free_ram_gb: float = 6.0
-    min_commit_headroom_gb: float = 21.0
+    min_commit_headroom_gb: float | None = None
     commit_breaker_ratio: float = 0.88
     min_thinking_max_tokens: int = 6144
 
@@ -93,12 +117,88 @@ class _WinMemoryStatusEx(ctypes.Structure):
     ]
 
 
-def _probe_windows_host_memory() -> tuple[float | None, float | None, float | None, float | None, float | None, float | None]:
+def parse_windows_paging_files(
+    entries: list[str] | tuple[str, ...],
+    ram_total_gb: float,
+    disk_free_gb_fn: Callable[[str], float | None] | None = None,
+) -> tuple[float | None, bool]:
+    """Compute configured maximum Windows commit ceiling (RAM + max pagefile) from PagingFiles entries.
+
+    Handles both bounded min/max entries (e.g. 'c:\\pagefile.sys 7000 16000') and system-managed
+    dynamic entries ('?:\\pagefile.sys' or 'c:\\pagefile.sys 0 0').
+    """
+    if not entries or ram_total_gb <= 0:
+        return (None, False)
+
+    def _default_disk_free(drive_root: str) -> float | None:
+        try:
+            usage = shutil.disk_usage(drive_root)
+            return round(usage.free / float(1024 ** 3), 2)
+        except Exception:
+            return None
+
+    free_fn = disk_free_gb_fn or _default_disk_free
+    max_pf_gb = 0.0
+    is_dynamic = False
+
+    for raw in entries:
+        line = str(raw or "").strip()
+        if not line:
+            continue
+        parts = line.split()
+        pf_path = parts[0]
+        if len(parts) >= 3 and parts[1].isdigit() and parts[2].isdigit():
+            min_mb = int(parts[1])
+            max_mb = int(parts[2])
+            if max_mb == 0:
+                is_dynamic = True
+                drive = pf_path[:3] if len(pf_path) >= 2 and pf_path[1] == ":" else os.environ.get("SystemDrive", "C:") + "\\"
+                disk_free = free_fn(drive)
+                cap_pf = max(ram_total_gb * 1.5, 16.0)
+                if disk_free is not None:
+                    cap_pf = min(cap_pf, max(0.0, disk_free * 0.5))
+                max_pf_gb += cap_pf
+            else:
+                max_pf_gb += max(min_mb, max_mb) / 1024.0
+        elif pf_path.startswith("?:") or len(parts) == 1:
+            is_dynamic = True
+            drive = os.environ.get("SystemDrive", "C:") + "\\"
+            disk_free = free_fn(drive)
+            cap_pf = max(ram_total_gb * 1.5, 16.0)
+            if disk_free is not None:
+                cap_pf = min(cap_pf, max(0.0, disk_free * 0.5))
+            max_pf_gb += cap_pf
+
+    if max_pf_gb <= 0:
+        return (None, is_dynamic)
+    return (round(ram_total_gb + max_pf_gb, 2), is_dynamic)
+
+
+def _probe_windows_pagefile_ceiling(ram_total_gb: float | None) -> tuple[float | None, bool]:
+    if ram_total_gb is None or ram_total_gb <= 0:
+        return (None, False)
+    try:
+        import winreg  # type: ignore[import-not-found]
+
+        with winreg.OpenKey(
+            winreg.HKEY_LOCAL_MACHINE,
+            r"SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management",
+        ) as key:
+            val, _rtype = winreg.QueryValueEx(key, "PagingFiles")
+            entries = list(val) if isinstance(val, (list, tuple)) else [str(val)]
+            return parse_windows_paging_files(entries, ram_total_gb=ram_total_gb)
+    except Exception:
+        return (None, False)
+
+
+def _probe_windows_host_memory() -> tuple[
+    float | None, float | None, float | None, float | None, float | None, float | None, float | None, bool
+]:
     try:
         stat = _WinMemoryStatusEx()
         stat.dwLength = ctypes.sizeof(_WinMemoryStatusEx)
         if not ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(stat)):  # type: ignore[attr-defined]
-            return (None, None, None, None, None, None)
+            return (None, None, None, None, None, None, None, False)
         gib = float(1024 ** 3)
         ram_tot = round(stat.ullTotalPhys / gib, 2)
         ram_free = round(stat.ullAvailPhys / gib, 2)
@@ -106,12 +206,15 @@ def _probe_windows_host_memory() -> tuple[float | None, float | None, float | No
         com_tot = round(stat.ullTotalPageFile / gib, 2)
         com_free = round(stat.ullAvailPageFile / gib, 2)
         com_used = round(max(0.0, com_tot - com_free), 2)
-        return (ram_tot, ram_used, ram_free, com_tot, com_used, com_free)
+        com_max, is_dyn = _probe_windows_pagefile_ceiling(ram_tot)
+        return (ram_tot, ram_used, ram_free, com_tot, com_used, com_free, com_max, is_dyn)
     except Exception:
-        return (None, None, None, None, None, None)
+        return (None, None, None, None, None, None, None, False)
 
 
-def _probe_linux_host_memory() -> tuple[float | None, float | None, float | None, float | None, float | None, float | None]:
+def _probe_linux_host_memory() -> tuple[
+    float | None, float | None, float | None, float | None, float | None, float | None, float | None, bool
+]:
     try:
         info: dict[str, float] = {}
         with open("/proc/meminfo", encoding="utf-8") as fh:
@@ -128,9 +231,9 @@ def _probe_linux_host_memory() -> tuple[float | None, float | None, float | None
         com_tot = round(info["CommitLimit"], 2) if "CommitLimit" in info else None
         com_used = round(info["Committed_AS"], 2) if "Committed_AS" in info else None
         com_free = round(max(0.0, com_tot - com_used), 2) if com_tot is not None and com_used is not None else None
-        return (ram_tot, ram_used, ram_free, com_tot, com_used, com_free)
+        return (ram_tot, ram_used, ram_free, com_tot, com_used, com_free, com_tot, False)
     except Exception:
-        return (None, None, None, None, None, None)
+        return (None, None, None, None, None, None, None, False)
 
 
 def _probe_dedicated_vram_gb() -> tuple[float | None, float | None]:
@@ -174,11 +277,12 @@ def probe_memory_snapshot(include_vram: bool = True) -> MemorySnapshot:
     """Capture a cross-platform snapshot of host RAM, OS commit headroom, and optional GPU VRAM."""
     sys_name = platform.system()
     if sys_name.lower() == "windows":
-        ram_tot, ram_used, ram_free, com_tot, com_used, com_free = _probe_windows_host_memory()
+        ram_tot, ram_used, ram_free, com_tot, com_used, com_free, com_max, is_dyn = _probe_windows_host_memory()
     elif sys_name.lower() == "linux":
-        ram_tot, ram_used, ram_free, com_tot, com_used, com_free = _probe_linux_host_memory()
+        ram_tot, ram_used, ram_free, com_tot, com_used, com_free, com_max, is_dyn = _probe_linux_host_memory()
     else:
-        ram_tot = ram_used = ram_free = com_tot = com_used = com_free = None
+        ram_tot = ram_used = ram_free = com_tot = com_used = com_free = com_max = None
+        is_dyn = False
         if hasattr(os, "sysconf"):
             try:
                 pages = os.sysconf("SC_PHYS_PAGES")
@@ -197,6 +301,8 @@ def probe_memory_snapshot(include_vram: bool = True) -> MemorySnapshot:
         commit_total_gb=com_tot,
         commit_used_gb=com_used,
         commit_free_gb=com_free,
+        commit_max_gb=com_max,
+        pagefile_is_dynamic=is_dyn,
         vram_used_gb=vram_used,
         vram_total_gb=vram_tot,
     )
@@ -224,17 +330,20 @@ def check_memory_preflight(
     errors: list[str] = []
     warnings: list[str] = []
 
-    req_commit = max(cfg.min_commit_headroom_gb, estimate_required_commit_headroom_gb(context_length))
-    if context_length < 12288:
-        req_commit = min(cfg.min_commit_headroom_gb, estimate_required_commit_headroom_gb(context_length))
+    req_commit = (
+        float(cfg.min_commit_headroom_gb)
+        if cfg.min_commit_headroom_gb is not None
+        else estimate_required_commit_headroom_gb(context_length)
+    )
 
-    if snapshot.commit_free_gb is not None:
-        if snapshot.commit_free_gb < req_commit:
+    eff_free = snapshot.effective_commit_free_gb
+    eff_tot = snapshot.effective_commit_total_gb
+    if eff_free is not None:
+        if eff_free < req_commit:
             errors.append(
-                f"OS commit headroom too low for -c {context_length}: free={snapshot.commit_free_gb:.2f} GB "
-                f"< required {req_commit:.2f} GB (current limit={snapshot.commit_total_gb:.2f} GB). "
-                "Close background apps or increase OS pagefile before loading local weights "
-                "(or adjust --min-commit-headroom-gb if relying on a dynamic auto-expanding pagefile)."
+                f"OS commit headroom too low for -c {context_length}: effective_free={eff_free:.2f} GB "
+                f"< required {req_commit:.2f} GB (configured max commit={eff_tot:.2f} GB). "
+                "Close background apps, increase OS pagefile, or pass --min-commit-headroom-gb."
             )
     else:
         warnings.append("OS commit telemetry unavailable on this host; skipping commit floor gate.")
@@ -276,9 +385,10 @@ class CommitCircuitBreaker:
         self.history: list[tuple[str, float | None, float | None]] = []
 
     def evaluate(self, label: str, snapshot: MemorySnapshot | None = None) -> tuple[bool, str, MemorySnapshot]:
-        """Inspect current commit charge and report whether an immediate unload cooldown is needed."""
+        """Inspect current commit charge against configured max commit ceiling."""
         snap = snapshot or self._probe_fn()
         ratio = snap.commit_ratio
+        eff_tot = snap.effective_commit_total_gb
         if snap.commit_used_gb is not None and snap.commit_used_gb > self.peak_commit_gb:
             self.peak_commit_gb = snap.commit_used_gb
         if ratio is not None and ratio > self.peak_commit_ratio:
@@ -289,7 +399,7 @@ class CommitCircuitBreaker:
             self.trip_count += 1
             msg = (
                 f"COMMIT_CIRCUIT_BREAKER_TRIPPED at {label}: "
-                f"{snap.commit_used_gb:.2f}/{snap.commit_total_gb:.2f} GB ({ratio * 100:.1f}% >= "
+                f"{snap.commit_used_gb:.2f}/{eff_tot:.2f} GB ({ratio * 100:.1f}% >= "
                 f"{self.config.commit_breaker_ratio * 100:.1f}%)"
             )
             return True, msg, snap

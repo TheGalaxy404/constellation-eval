@@ -5,7 +5,7 @@ Deterministic multi-core benchmark suite and standalone runtime governance harne
 - **Detailed Historical Progression (`v0.1` -> `v0.5.0-beta`, `2x2` ablations, `74`-PDF `3x3` matrices, & `Qwen2.5-7B` `A4(a)` audit):** See `docs/HISTORY.md`.
 - **Metric, Arm, and Protocol Definitions:** See `docs/GLOSSARY.md`.
 - **Open Research & Hardware Roadmap (`A4(b)`, `llama-server` Vulkan probe, `A5.2` cartridges):** See `ROADMAP_BACKLOG.md`.
-- **License:** MIT (`LICENSE`).
+- **License:** Code under MIT (`LICENSE`); 100% synthetic benchmark datasets (`datasets/*.jsonl`) under `CC-BY-4.0`; optional PDF indexing (`[pdf]` extra) depends on unbundled `PyMuPDF` (`>=2.2,<2.4`, AGPL-3.0).
 
 ---
 
