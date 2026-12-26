@@ -40,6 +40,22 @@ function Get-DedicatedVramGb {
     }
 }
 
+function Invoke-NativeQuiet {
+    param(
+        [string]$ExePath,
+        [string[]]$ArgList
+    )
+    $prev = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    try {
+        & $ExePath @ArgList *> $null
+        return $LASTEXITCODE
+    }
+    finally {
+        $ErrorActionPreference = $prev
+    }
+}
+
 function Reset-And-LoadModel {
     param(
         [int]$ContextLength,
@@ -49,13 +65,13 @@ function Reset-And-LoadModel {
     if ($DryRun) {
         return
     }
-    & $LmsExe unload --all 2>&1 | Out-Null
+    $null = Invoke-NativeQuiet -ExePath $LmsExe -ArgList @("unload", "--all")
     Start-Sleep -Seconds 8
-    & $LmsExe server start --port $ServerPort 2>&1 | Out-Null
+    $null = Invoke-NativeQuiet -ExePath $LmsExe -ArgList @("server", "start", "--port", "$ServerPort")
     Start-Sleep -Seconds 2
-    & $LmsExe load $ModelId -c $ContextLength --gpu max --ttl $TtlSeconds -y 2>&1 | Out-Null
-    if ($LASTEXITCODE -ne 0) {
-        throw "lms load failed at -c $ContextLength (exit=$LASTEXITCODE)"
+    $loadRc = Invoke-NativeQuiet -ExePath $LmsExe -ArgList @("load", $ModelId, "-c", "$ContextLength", "--gpu", "max", "--ttl", "$TtlSeconds", "-y")
+    if ($loadRc -ne 0) {
+        throw "lms load failed at -c $ContextLength (exit=$loadRc)"
     }
     Start-Sleep -Seconds 3
     $vramNow = Get-DedicatedVramGb
@@ -93,11 +109,14 @@ function Invoke-InspectChunk {
     }
     $sw = [System.Diagnostics.Stopwatch]::StartNew()
     Push-Location $RepoRoot
+    $prevEap = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
     try {
         & $InspectExe @cmdArgs
         $rc = $LASTEXITCODE
     }
     finally {
+        $ErrorActionPreference = $prevEap
         Pop-Location
     }
     $sw.Stop()
@@ -117,7 +136,7 @@ if (Test-Path $LogsDir) {
 
 # P0 Pre-Flight Hardware Gate: Idle VRAM <= 1.75 GB
 if (-not $DryRun) {
-    & $LmsExe unload --all 2>&1 | Out-Null
+    $null = Invoke-NativeQuiet -ExePath $LmsExe -ArgList @("unload", "--all")
     Start-Sleep -Seconds 3
 }
 $idleVram = Get-DedicatedVramGb
@@ -191,7 +210,7 @@ try {
 finally {
     if (-not $DryRun) {
         Write-Log "Unloading LM Studio models unconditionally (finally cleanup)..."
-        & $LmsExe unload --all 2>&1 | Out-Null
+        $null = Invoke-NativeQuiet -ExePath $LmsExe -ArgList @("unload", "--all")
     }
     Write-Log ("Runner exited cleanly. Log: {0}" -f $StatusLog)
 }
