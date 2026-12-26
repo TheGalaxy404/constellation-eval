@@ -253,6 +253,13 @@ class DualPathSession:
     cold_critic: QuiescentColdCritic | None = None
     deterministic_validator: Callable[[dict[str, Any]], dict[str, Any]] | None = None
     side_register: Any = None
+    cartridge: Any = None
+
+    def attach_cartridge(self, cartridge: Any) -> None:
+        """Attach a validated SpecialtyCartridge (A5.2) for GOVERNED 3-tier corpus grounding."""
+        if not hasattr(cartridge, "corpus_text") or not hasattr(cartridge, "manifest"):
+            raise TypeError("cartridge must expose corpus_text and manifest")
+        self.cartridge = cartridge
 
     def attach_side_register(self, register: Any) -> None:
         """Attach a SideRegister-compatible instance (e.g. src.in_between_layer.SideRegister) with zero glue."""
@@ -297,8 +304,20 @@ class DualPathSession:
     def prepare_prompt(self, user_prompt: str) -> str:
         if self.mode == DualPathMode.PASSTHROUGH:
             return user_prompt
+        blocks: list[str] = []
+        if self.cartridge is not None:
+            pid = getattr(self.cartridge.manifest, "pack_id", "custom")
+            dom = getattr(self.cartridge.manifest, "domain", "custom")
+            blocks.append(
+                f"[SPECIALTY_CARTRIDGE | pack_id={pid} | domain={dom}]\n"
+                f"{str(self.cartridge.corpus_text).strip()}\n"
+                f"[/SPECIALTY_CARTRIDGE]"
+            )
         ctx = self.scratchpad.render_context()
-        return f"{ctx}\n\n{user_prompt}".strip() if ctx else user_prompt
+        if ctx:
+            blocks.append(ctx)
+        blocks.append(user_prompt)
+        return "\n\n".join(blocks).strip()
 
     def resolve_inference(
         self,

@@ -131,8 +131,17 @@ class ExternalBackend:
 
 
 def build_suite_chunks(suite: str) -> list[ChunkSpec]:
-    """Return declarative chunk plan for smoke, baseline, stage2, or single-core suites."""
+    """Return declarative chunk plan for core0 (A4b), pack (A5.2), smoke, baseline, stage2, or single-core suites."""
     key = suite.lower().strip()
+    if key == "core0":
+        return [
+            ChunkSpec("CORE0-ARMA-BASELINE", "src/tasks.py@all_drift_eval", ("solver_mode=baseline", "grounding=none"), 8192, 6144),
+            ChunkSpec("CORE0-ARMB-EVIDENTIARY", "src/tasks.py@all_drift_eval", ("solver_mode=evidentiary", "grounding=none"), 8192, 6144),
+        ]
+    if key == "pack":
+        return [
+            ChunkSpec("PACK-CANARIES", "src/tasks.py@cartridge_eval", (), 8192, 6144),
+        ]
     if key == "smoke":
         return [
             ChunkSpec("SMOKE-CORE1-A3", "src/tasks.py@multicore_adversarial_provenance_eval", ("arm=a3", "slice_start=0", "slice_end=1"), 12288, 6144),
@@ -206,8 +215,38 @@ def build_suite_chunks(suite: str) -> list[ChunkSpec]:
             + build_suite_chunks("core4")
         )
     raise ValueError(
-        f"Unsupported suite {suite!r}; expected one of: smoke, baseline, stage2, core1, core2, core3, core4, core5"
+        f"Unsupported suite {suite!r}; expected one of: smoke, baseline, stage2, core0, pack, core1, core2, core3, core4, core5"
     )
+
+
+def should_force_chat_completions(model: str, backend_name: str, allow_responses_api: bool = False) -> bool:
+    """Scope -M responses_api=false strictly to LM Studio or openai/* models (avoids GoogleGenAIAPI TypeError)."""
+    if allow_responses_api:
+        return False
+    m = (model or "").strip().lower()
+    if backend_name == "lms":
+        return True
+    return m.startswith("openai/")
+
+
+def merge_task_args(base_args: tuple[str, ...], extra_args: tuple[str, ...]) -> tuple[str, ...]:
+    """Merge repeatable -T key=value overrides onto chunk defaults without duplicating keys."""
+    if not extra_args:
+        return base_args
+    ordered: list[tuple[str, str | None]] = []
+    index_by_key: dict[str, int] = {}
+    for raw in (*base_args, *extra_args):
+        if "=" in raw:
+            k, v = raw.split("=", 1)
+            k_s = k.strip()
+            if k_s in index_by_key:
+                ordered[index_by_key[k_s]] = (k_s, v)
+            else:
+                index_by_key[k_s] = len(ordered)
+                ordered.append((k_s, v))
+        else:
+            ordered.append((raw, None))
+    return tuple(f"{k}={v}" if v is not None else k for k, v in ordered)
 
 
 def enforce_thinking_token_floor(chunk: ChunkSpec, min_floor: int = 6144) -> int:
@@ -235,10 +274,12 @@ def build_inspect_command(
     inspect_exe: str | None = None,
     force_chat_completions: bool = True,
     min_thinking_floor: int = 6144,
+    extra_task_args: tuple[str, ...] = (),
 ) -> list[str]:
-    """Build deterministic Inspect AI CLI invocation preserving responses_api=false for local seeds."""
+    """Build deterministic Inspect AI CLI invocation preserving responses_api=false for local/openai seeds."""
     exe = resolve_inspect_executable(inspect_exe)
     effective_max_tokens = enforce_thinking_token_floor(chunk, min_floor=min_thinking_floor)
+    merged_args = merge_task_args(chunk.task_args, extra_task_args)
     cmd = [
         exe,
         "eval",
@@ -256,7 +297,7 @@ def build_inspect_command(
     ]
     if force_chat_completions:
         cmd.extend(["-M", "responses_api=false"])
-    for ta in chunk.task_args:
+    for ta in merged_args:
         cmd.extend(["-T", ta])
     return cmd
 
@@ -286,8 +327,9 @@ def execute_suite(
     resume_path: Path | None = None,
     memory_config: MemoryEnvelopeConfig | None = None,
     skip_memory_gate: bool = False,
-    force_chat_completions: bool = True,
+    force_chat_completions: bool | None = None,
     allow_config_mismatch: bool = False,
+    extra_task_args: tuple[str, ...] = (),
     dry_run: bool = False,
     exec_fn: Any = None,
 ) -> RunSummary:
@@ -298,19 +340,25 @@ def execute_suite(
     logs_root.mkdir(parents=True, exist_ok=True)
     runs_root.mkdir(parents=True, exist_ok=True)
 
+    eff_force_chat = (
+        should_force_chat_completions(model, backend.name, allow_responses_api=False)
+        if force_chat_completions is None
+        else bool(force_chat_completions)
+    )
     chunks = build_suite_chunks(suite)
     run_fp = compute_run_fingerprint(
         {
             "suite": suite,
             "model": model,
             "backend": backend.name,
-            "force_chat_completions": bool(force_chat_completions),
+            "force_chat_completions": eff_force_chat,
             "min_thinking_max_tokens": int(mem_cfg.min_thinking_max_tokens),
+            "extra_task_args": list(extra_task_args),
             "chunks": [
                 {
                     "label": c.label,
                     "task_spec": c.task_spec,
-                    "task_args": list(c.task_args),
+                    "task_args": list(merge_task_args(c.task_args, extra_task_args)),
                     "context_length": c.context_length,
                     "max_tokens": enforce_thinking_token_floor(c, mem_cfg.min_thinking_max_tokens),
                 }
@@ -359,8 +407,9 @@ def execute_suite(
                 chunk=chunk,
                 model=model,
                 logs_dir=logs_root,
-                force_chat_completions=force_chat_completions,
+                force_chat_completions=eff_force_chat,
                 min_thinking_floor=mem_cfg.min_thinking_max_tokens,
+                extra_task_args=extra_task_args,
             )
             if dry_run:
                 executed += 1

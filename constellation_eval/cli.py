@@ -1,4 +1,4 @@
-"""Cross-platform Constellation v1.0.0 CLI (preflight, run, inspect, report)."""
+"""Cross-platform Constellation CLI (preflight, run, inspect, report)."""
 
 from __future__ import annotations
 
@@ -22,6 +22,7 @@ from constellation_eval.runner import (
     build_inspect_command,
     build_suite_chunks,
     execute_suite,
+    should_force_chat_completions,
 )
 
 
@@ -102,8 +103,20 @@ def _cmd_run(args: argparse.Namespace) -> int:
     if args.backend == "lms":
         model_id = args.model.removeprefix("openai/")
         backend = LmsBackend(model_id=model_id, server_port=args.server_port)
+        eff_base_url = args.base_url if args.base_url is not None else f"http://127.0.0.1:{args.server_port}/v1"
+        eff_api_key = args.api_key if args.api_key is not None else "lm-studio"
     else:
         backend = ExternalBackend()
+        # Scope local LM Studio defaults strictly to --backend lms so cloud .env keys pass untouched
+        eff_base_url = args.base_url
+        eff_api_key = args.api_key
+
+    extra_task_args = tuple(args.task_arg or ())
+    eff_force_chat = should_force_chat_completions(
+        model=args.model,
+        backend_name=backend.name,
+        allow_responses_api=bool(args.allow_responses_api),
+    )
 
     if args.dry_run:
         chunks = build_suite_chunks(args.suite)
@@ -114,7 +127,8 @@ def _cmd_run(args: argparse.Namespace) -> int:
                 c,
                 model=args.model,
                 logs_dir=logs_dir,
-                force_chat_completions=not args.allow_responses_api,
+                force_chat_completions=eff_force_chat,
+                extra_task_args=extra_task_args,
             )
             print(f"  - {c.label} (-c {c.context_length}, max_tokens={c.max_tokens}): {' '.join(cmd)}")
         return 0
@@ -123,20 +137,22 @@ def _cmd_run(args: argparse.Namespace) -> int:
         max_idle_vram_gb=args.max_idle_vram_gb,
         min_free_ram_gb=args.min_free_ram_gb,
         min_commit_headroom_gb=args.min_commit_headroom_gb,
+        commit_breaker_ratio=args.commit_breaker_ratio,
     )
     summary = execute_suite(
         suite=args.suite,
         model=args.model,
         backend=backend,
-        base_url=args.base_url,
-        api_key=args.api_key,
+        base_url=eff_base_url,
+        api_key=eff_api_key,
         logs_dir=Path(args.logs_dir) if args.logs_dir else None,
         runs_dir=Path(args.runs_dir) if args.runs_dir else None,
         resume_path=Path(args.resume) if args.resume else None,
         memory_config=mem_cfg,
         skip_memory_gate=bool(args.skip_memory_gate),
-        force_chat_completions=not args.allow_responses_api,
+        force_chat_completions=eff_force_chat,
         allow_config_mismatch=bool(args.allow_resume_mismatch),
+        extra_task_args=extra_task_args,
         dry_run=False,
     )
     print(
@@ -186,7 +202,7 @@ def _cmd_report(args: argparse.Namespace) -> int:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="constellation-eval",
-        description="Constellation v1.0.0 cross-platform multi-core benchmark & memory-governed CLI.",
+        description="Constellation cross-platform multi-core benchmark & memory-governed CLI.",
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
@@ -207,17 +223,24 @@ def build_parser() -> argparse.ArgumentParser:
     p_run.add_argument(
         "--suite",
         default="smoke",
-        choices=("smoke", "baseline", "stage2", "core1", "core2", "core3", "core4", "core5"),
+        choices=("smoke", "baseline", "stage2", "core0", "pack", "core1", "core2", "core3", "core4", "core5"),
     )
     p_run.add_argument("--backend", default="lms", choices=("lms", "external"))
     p_run.add_argument("--model", default="openai/google/gemma-4-26b-a4b-qat")
-    p_run.add_argument("--base-url", default="http://127.0.0.1:1235/v1")
-    p_run.add_argument("--api-key", default="lm-studio")
+    p_run.add_argument("--base-url", default=None, help="Explicit OpenAI base URL (defaults to LM Studio port only for --backend lms).")
+    p_run.add_argument("--api-key", default=None, help="Explicit API key (defaults to 'lm-studio' only for --backend lms; external uses ambient .env).")
     p_run.add_argument("--server-port", type=int, default=1235)
     p_run.add_argument("--logs-dir", default="")
     p_run.add_argument("--runs-dir", default="")
     p_run.add_argument("--resume", default="", help="Path to an existing atomic .checkpoint.json manifest.")
     p_run.add_argument("--allow-resume-mismatch", action="store_true", help="Allow resuming across changed CLI flags.")
+    p_run.add_argument(
+        "-T",
+        "--task-arg",
+        action="append",
+        default=[],
+        help="Repeatable task argument key=value forwarded to Inspect AI (e.g. -T pack_dir=packs/example_thermal_ops).",
+    )
     p_run.add_argument("--max-idle-vram-gb", type=float, default=1.75)
     p_run.add_argument("--min-free-ram-gb", type=float, default=6.0)
     p_run.add_argument(
@@ -225,6 +248,12 @@ def build_parser() -> argparse.ArgumentParser:
         type=float,
         default=None,
         help="Explicit commit headroom floor in GB (defaults to context-length estimate).",
+    )
+    p_run.add_argument(
+        "--commit-breaker-ratio",
+        type=float,
+        default=0.88,
+        help="Soft between-chunk commit cooldown ratio against configured max OS commit (default 0.88).",
     )
     p_run.add_argument("--skip-memory-gate", action="store_true")
     p_run.add_argument("--allow-responses-api", action="store_true", help="Omit -M responses_api=false.")

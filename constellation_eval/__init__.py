@@ -1,4 +1,4 @@
-"""Constellation v1.0.0: Multi-core cognitive ceiling benchmark & deterministic runtime harness.
+"""Constellation: Multi-core cognitive ceiling benchmark & deterministic runtime harness.
 
 Re-exports standalone memory governance, atomic checkpointing, dual-path runtime primitives,
 and frozen v0.5.4 / v0.5.5 evaluators with zero modifications to sealed baseline modules.
@@ -6,6 +6,14 @@ and frozen v0.5.4 / v0.5.5 evaluators with zero modifications to sealed baseline
 
 from __future__ import annotations
 
+from constellation_eval.cartridges import (
+    CartridgeManifest,
+    SpecialtyCartridge,
+    build_manifest_dict,
+    load_cartridge,
+    validate_canary_rows,
+    validate_corpus_text,
+)
 from constellation_eval.checkpoint import EpisodeCheckpointStore, compute_run_fingerprint
 from constellation_eval.memory import (
     CommitCircuitBreaker,
@@ -28,10 +36,11 @@ from constellation_eval.runtime import (
     VentedScratchpad,
 )
 
-__version__ = "1.0.0"
+__version__ = "1.1.0.dev0"
 
 __all__ = [
     "__version__",
+    "CartridgeManifest",
     "CommitCircuitBreaker",
     "CriticDecision",
     "DualPathMode",
@@ -44,10 +53,15 @@ __all__ = [
     "PreflightResult",
     "QuiescentColdCritic",
     "ScratchpadTombstone",
+    "SpecialtyCartridge",
     "VentedScratchpad",
+    "build_manifest_dict",
     "check_memory_preflight",
     "compute_run_fingerprint",
     "estimate_required_commit_headroom_gb",
+    "load_cartridge",
     "parse_windows_paging_files",
     "probe_memory_snapshot",
+    "validate_canary_rows",
+    "validate_corpus_text",
 ]

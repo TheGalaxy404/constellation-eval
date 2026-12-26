@@ -186,7 +186,7 @@ class TestCheckpointAndRunner(unittest.TestCase):
             self.assertTrue(reloaded.is_chunk_done("EMPTY-LOG-CHUNK", verify_log_exists=False))
 
     def test_runner_plans_thinking_floor_and_idempotent_resume(self) -> None:
-        self.assertEqual(__version__, "1.0.0")
+        self.assertTrue(__version__.startswith("1."))
         self.assertEqual(len(build_suite_chunks("smoke")), 5)
         self.assertEqual(len(build_suite_chunks("baseline")), 31)
         self.assertEqual(len(build_suite_chunks("stage2")), 10)

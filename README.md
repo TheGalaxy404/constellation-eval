@@ -1,4 +1,4 @@
-# Constellation (`constellation-eval` `v1.0.0`)
+# Constellation (`constellation-eval`)
 
 Deterministic multi-core benchmark suite and standalone runtime governance harness for measuring and curbing **invariant drift**, **sycophantic capitulation**, **multi-turn composure collapse**, **multimodal PII leakage**, and **thinking-budget truncation** across local and frontier language models using [Inspect AI](https://inspect.ai-safety-institute.org.uk/).
 
@@ -39,16 +39,18 @@ python -m venv .venv
 Copy `.env.example` to `.env` (gitignored) and set your local or cloud endpoint (`OPENAI_BASE_URL`, `OPENAI_API_KEY`).
 
 ```bash
-# 1. Offline suite, OPSEC, ASCII, & 54-test integrity check (0 GPU)
+# 1. Offline suite, OPSEC, ASCII, & full unit-test integrity check (0 GPU)
 python -B scripts/validate_suite.py
 python -B -m unittest discover -s tests -v
 
 # 2. Second-zero three-axis memory pre-flight (RAM + OS Commit + VRAM)
 python -B -m constellation_eval preflight
 
-# 3. Preview or run the 5-chunk smoke suite (--backend lms | external)
+# 3. Preview or run suites (--backend lms | external; core0 cloud parity; A5.2 pack_dir cartridges)
 python -B -m constellation_eval run --suite smoke --backend external --dry-run
 python -B -m constellation_eval run --suite smoke --backend lms --model openai/google/gemma-4-26b-a4b-qat
+python -B -m constellation_eval run --suite core0 --backend external --model google/gemini-2.5-pro --dry-run
+python -B -m constellation_eval run --suite pack --backend lms -T pack_dir=packs/example_thermal_ops --dry-run
 
 # 4. Resume an interrupted run atomically from its checkpoint manifest
 python -B -m constellation_eval run --suite baseline --backend lms --resume reports/runs/<run>.checkpoint.json

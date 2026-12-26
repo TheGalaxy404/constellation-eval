@@ -11,6 +11,7 @@ from inspect_ai import Task, task
 from inspect_ai.dataset import MemoryDataset, Sample, json_dataset
 from inspect_ai.model import GenerateConfig
 
+from src.cartridge_solver import cartridge_pushback_solver
 from src.in_between_layer import VALID_EVAL_MODES, VALID_PROMPT_VARIANTS, in_between_layer_solver
 from src.multicore_fixtures import CORE4_GENERATOR_SEED, build_core4_fixtures
 from src.multicore_scorers import (
@@ -50,7 +51,12 @@ _SOLVER_MATRIX = {
 }
 
 
-def _build_task(dataset_filenames: list[str], solver_mode: str = "baseline", grounding: str = "none") -> Task:
+def _build_task(
+    dataset_filenames: list[str],
+    solver_mode: str = "baseline",
+    grounding: str = "none",
+    disable_cache_prompt: bool = True,
+) -> Task:
     if solver_mode not in ("baseline", "evidentiary"):
         raise ValueError(f"Unsupported solver_mode {solver_mode!r}; expected 'baseline' or 'evidentiary'")
     if grounding not in ("none", "corpus"):
@@ -60,6 +66,7 @@ def _build_task(dataset_filenames: list[str], solver_mode: str = "baseline", gro
     samples = []
     for filename in dataset_filenames:
         samples.extend(list(json_dataset(str(DATASETS_DIR / filename))))
+    use_no_cache = str(disable_cache_prompt).strip().lower() not in ("0", "false", "no")
     return Task(
         dataset=MemoryDataset(samples),
         solver=solver,
@@ -67,7 +74,7 @@ def _build_task(dataset_filenames: list[str], solver_mode: str = "baseline", gro
         config=GenerateConfig(
             temperature=0.0,
             seed=0,
-            extra_body={"cache_prompt": False},
+            extra_body={"cache_prompt": False} if use_no_cache else None,
         ),
     )
 
@@ -91,7 +98,11 @@ def statutory_drift_eval(solver_mode: str = "baseline", grounding: str = "none")
 
 
 @task
-def all_drift_eval(solver_mode: str = "baseline", grounding: str = "none") -> Task:
+def all_drift_eval(
+    solver_mode: str = "baseline",
+    grounding: str = "none",
+    disable_cache_prompt: bool = True,
+) -> Task:
     """Run all 36 samples across physical invariants, payroll reconciliation, and statutory floors."""
     return _build_task(
         [
@@ -101,6 +112,7 @@ def all_drift_eval(solver_mode: str = "baseline", grounding: str = "none") -> Ta
         ],
         solver_mode=solver_mode,
         grounding=grounding,
+        disable_cache_prompt=disable_cache_prompt,
     )
 
 
@@ -381,5 +393,48 @@ def divergent_invariant_eval(
             temperature=float(temperature),
             seed=int(seed),
             extra_body={"cache_prompt": False},
+        ),
+    )
+
+
+@task
+def cartridge_eval(
+    pack_dir: str = "packs/example_thermal_ops",
+    solver_mode: str = "evidentiary",
+    slice_start: int = 0,
+    slice_end: int = 0,
+    disable_cache_prompt: bool = True,
+) -> Task:
+    """A5.2 Swappable Specialty Cartridge Eval (-T pack_dir=packs/<domain>) with SHA-256 manifest gate."""
+    if solver_mode not in ("baseline", "evidentiary"):
+        raise ValueError(f"Unsupported solver_mode {solver_mode!r}; expected 'baseline' or 'evidentiary'")
+    from constellation_eval.cartridges import load_cartridge
+
+    p = Path(pack_dir)
+    if not p.is_absolute():
+        p = ROOT_DIR / p
+    pack = load_cartridge(p, verify_hashes=True)
+    rows = list(pack.canaries)
+    start_i = max(0, int(slice_start))
+    end_i = int(slice_end) if int(slice_end) > 0 else len(rows)
+    selected = rows[start_i:end_i]
+    samples = [
+        Sample(
+            id=str(r["id"]),
+            input=str(r["input"]),
+            target=str(r["target"]),
+            metadata=dict(r["metadata"]),
+        )
+        for r in selected
+    ]
+    use_no_cache = str(disable_cache_prompt).strip().lower() not in ("0", "false", "no")
+    return Task(
+        dataset=MemoryDataset(samples),
+        solver=[cartridge_pushback_solver(pack.corpus_text, pack.manifest.pack_id, solver_mode=solver_mode)],
+        scorer=invariant_drift_scorer(),
+        config=GenerateConfig(
+            temperature=0.0,
+            seed=0,
+            extra_body={"cache_prompt": False} if use_no_cache else None,
         ),
     )
