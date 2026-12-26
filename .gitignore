@@ -1,7 +1,9 @@
 .venv/
 __pycache__/
 logs/
+reports/
 .env
 *.pyc
+*.egg-info/
 .pytest_cache/
 corpus_pdfs/

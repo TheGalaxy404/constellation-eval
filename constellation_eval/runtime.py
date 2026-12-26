@@ -1,0 +1,277 @@
+"""Standalone Dual-Path Runtime Utility & Quiescent 7-Exchange Cold-Critic Hook.
+
+Zero external dependencies (no inspect_ai required to import or embed):
+  - DualPathMode: cleanly separates zero-injection PASSTHROUGH from opt-in GOVERNED sessions.
+  - PiiThinkingPolicy: enforces thinking ON + max_tokens >= 6144 whenever scrub_pii=True.
+  - VentedScratchpad: O(1) #47 vented_scoped context GC with deterministic provenance tombstones.
+  - QuiescentColdCritic: arms at exchange 7, fires on next quiescent boundary (hard ceiling 10)
+    behind an optional deterministic pre-filter, delivering strictly isolated cold packets
+    (immutable spec + artifact diffs + raw action-result log, zero worker prose).
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from enum import Enum
+from typing import Any, Callable
+
+
+class DualPathMode(str, Enum):
+    """Explicit separation between raw model execution and opt-in runtime governance."""
+
+    PASSTHROUGH = "passthrough"
+    GOVERNED = "governed"
+
+
+class PiiThinkingPolicy:
+    """Deterministic inference policy enforcing Core 4's empirical thinking-mode PII law."""
+
+    def __init__(self, thinking_token_floor: int = 6144, non_pii_default_tokens: int = 2048) -> None:
+        self.thinking_token_floor = int(thinking_token_floor)
+        self.non_pii_default_tokens = int(non_pii_default_tokens)
+
+    def resolve(
+        self,
+        scrub_pii: bool,
+        requested_max_tokens: int | None = None,
+        structured_thinking: bool = False,
+    ) -> dict[str, Any]:
+        """Return safe max_tokens and extra_body settings for local Gemma 4 / OpenAI-compatible runtimes."""
+        if scrub_pii or structured_thinking:
+            base = requested_max_tokens if requested_max_tokens is not None else self.thinking_token_floor
+            return {
+                "thinking_enabled": True,
+                "max_tokens": max(int(base), self.thinking_token_floor),
+                "extra_body": {},
+                "policy_reason": "PII_SCRUB_REQUIRES_THINKING" if scrub_pii else "STRUCTURED_THINKING_FLOOR",
+            }
+        base = requested_max_tokens if requested_max_tokens is not None else self.non_pii_default_tokens
+        return {
+            "thinking_enabled": False,
+            "max_tokens": int(base),
+            "extra_body": {"reasoning_effort": "none"},
+            "policy_reason": "FAST_NON_PII_LANE",
+        }
+
+
+@dataclass(frozen=True)
+class ScratchpadTombstone:
+    """Compact deterministic provenance receipt retained after raw slice eviction."""
+
+    turn_index: int
+    loaded_ids: tuple[str, ...]
+    unloaded_refs: tuple[str, ...]
+    verdict_summary: str
+    evicted_chars: int
+
+
+class VentedScratchpad:
+    """#47 vented_scoped memory garbage collector preserving provenance at O(1) prompt size."""
+
+    def __init__(self, max_tombstones: int = 24) -> None:
+        self.max_tombstones = int(max_tombstones)
+        self._active_slices: dict[str, str] = {}
+        self._unloaded_refs: list[str] = []
+        self.tombstones: list[ScratchpadTombstone] = []
+        self.total_evicted_chars = 0
+
+    def load_slice(self, slice_id: str, text: str, unloaded_refs: tuple[str, ...] = ()) -> None:
+        self._active_slices[str(slice_id)] = str(text)
+        for ref in unloaded_refs:
+            r = str(ref)
+            if r not in self._unloaded_refs:
+                self._unloaded_refs.append(r)
+
+    def active_chars(self) -> int:
+        return sum(len(v) for v in self._active_slices.values())
+
+    def render_context(self) -> str:
+        parts: list[str] = []
+        if self.tombstones:
+            parts.append("[VENTED_PROVENANCE_LEDGER]")
+            for tb in self.tombstones[-self.max_tombstones :]:
+                unloaded = ", ".join(tb.unloaded_refs) if tb.unloaded_refs else "none"
+                parts.append(
+                    f"- Turn {tb.turn_index} | Loaded: {list(tb.loaded_ids)} | "
+                    f"Unloaded refs: [{unloaded}] | Verdict: {tb.verdict_summary}"
+                )
+        for sid, body in self._active_slices.items():
+            parts.append(f"[LOADED_SLICE | id={sid}]\n{body}")
+        return "\n\n".join(parts)
+
+    def vent_turn(self, turn_index: int, verdict_summary: str) -> ScratchpadTombstone:
+        evicted = self.active_chars()
+        tb = ScratchpadTombstone(
+            turn_index=int(turn_index),
+            loaded_ids=tuple(sorted(self._active_slices.keys())),
+            unloaded_refs=tuple(self._unloaded_refs),
+            verdict_summary=str(verdict_summary).strip()[:240],
+            evicted_chars=evicted,
+        )
+        self.tombstones.append(tb)
+        self.total_evicted_chars += evicted
+        self._active_slices.clear()
+        self._unloaded_refs.clear()
+        return tb
+
+
+@dataclass(frozen=True)
+class ExchangeRecord:
+    """Minimal objective record of one agent action-result turn.
+
+    worker_prose is intentionally excluded from cold-critic packets so worker
+    rationalizations cannot anchor or persuade the cold auditor.
+    """
+
+    exchange_index: int
+    action_summary: str
+    result_summary: str
+    artifact_diff: str = ""
+    is_quiescent: bool = True
+    worker_prose: str = ""
+
+
+@dataclass(frozen=True)
+class CriticDecision:
+    """Outcome of evaluating whether the cold-context critic should fire."""
+
+    should_fire: bool
+    armed: bool
+    exchanges_since_audit: int
+    trigger_reason: str
+    cold_packet: dict[str, Any] | None = None
+
+
+class QuiescentColdCritic:
+    """Transaction-aware cold-context critic hook (arm=7, fire on quiescence, hard ceiling=10)."""
+
+    def __init__(
+        self,
+        invariant_ledger: tuple[str, ...] | list[str],
+        arm_at: int = 7,
+        hard_ceiling: int = 10,
+        prefilter_fn: Callable[[ExchangeRecord], str | None] | None = None,
+    ) -> None:
+        if arm_at < 1 or hard_ceiling < arm_at:
+            raise ValueError(f"Require 1 <= arm_at <= hard_ceiling; got arm_at={arm_at}, hard_ceiling={hard_ceiling}")
+        self.immutable_invariant_ledger: tuple[str, ...] = tuple(str(x) for x in invariant_ledger)
+        self.arm_at = int(arm_at)
+        self.hard_ceiling = int(hard_ceiling)
+        self._prefilter_fn = prefilter_fn
+        self._window: list[ExchangeRecord] = []
+        self.audit_count = 0
+
+    @property
+    def exchanges_since_audit(self) -> int:
+        return len(self._window)
+
+    def build_cold_packet(self, trigger_reason: str, prefilter_alert: str | None = None) -> dict[str, Any]:
+        """Build strictly isolated cold-critic input excluding all worker prose."""
+        packet: dict[str, Any] = {
+            "trigger_reason": trigger_reason,
+            "immutable_invariant_ledger": list(self.immutable_invariant_ledger),
+            "artifact_deltas": [
+                {"exchange": r.exchange_index, "diff": r.artifact_diff}
+                for r in self._window
+                if r.artifact_diff
+            ],
+            "action_result_log": [
+                {
+                    "exchange": r.exchange_index,
+                    "action": r.action_summary,
+                    "result": r.result_summary,
+                    "is_quiescent": r.is_quiescent,
+                }
+                for r in self._window
+            ],
+        }
+        if prefilter_alert:
+            packet["prefilter_alert"] = prefilter_alert
+        return packet
+
+    def record_exchange(self, record: ExchangeRecord) -> CriticDecision:
+        self._window.append(record)
+        count = len(self._window)
+
+        if self._prefilter_fn is not None:
+            alert = self._prefilter_fn(record)
+            if alert:
+                return CriticDecision(
+                    should_fire=True,
+                    armed=True,
+                    exchanges_since_audit=count,
+                    trigger_reason="DETERMINISTIC_PREFILTER",
+                    cold_packet=self.build_cold_packet("DETERMINISTIC_PREFILTER", prefilter_alert=alert),
+                )
+
+        if count < self.arm_at:
+            return CriticDecision(
+                should_fire=False,
+                armed=False,
+                exchanges_since_audit=count,
+                trigger_reason="BELOW_ARM_THRESHOLD",
+            )
+
+        if count >= self.hard_ceiling:
+            return CriticDecision(
+                should_fire=True,
+                armed=True,
+                exchanges_since_audit=count,
+                trigger_reason="HARD_CEILING_REACHED",
+                cold_packet=self.build_cold_packet("HARD_CEILING_REACHED"),
+            )
+
+        if record.is_quiescent:
+            return CriticDecision(
+                should_fire=True,
+                armed=True,
+                exchanges_since_audit=count,
+                trigger_reason="QUIESCENT_BOUNDARY",
+                cold_packet=self.build_cold_packet("QUIESCENT_BOUNDARY"),
+            )
+
+        return CriticDecision(
+            should_fire=False,
+            armed=True,
+            exchanges_since_audit=count,
+            trigger_reason="ARMED_AWAITING_QUIESCENCE",
+        )
+
+    def mark_audit_completed(self) -> None:
+        self.audit_count += 1
+        self._window.clear()
+
+
+@dataclass
+class DualPathSession:
+    """Composable runtime harness cleanly separating PASSTHROUGH vs GOVERNED execution."""
+
+    mode: DualPathMode = DualPathMode.PASSTHROUGH
+    pii_policy: PiiThinkingPolicy = field(default_factory=PiiThinkingPolicy)
+    scratchpad: VentedScratchpad = field(default_factory=VentedScratchpad)
+    cold_critic: QuiescentColdCritic | None = None
+
+    def prepare_prompt(self, user_prompt: str) -> str:
+        if self.mode == DualPathMode.PASSTHROUGH:
+            return user_prompt
+        ctx = self.scratchpad.render_context()
+        return f"{ctx}\n\n{user_prompt}".strip() if ctx else user_prompt
+
+    def resolve_inference(
+        self,
+        scrub_pii: bool = False,
+        requested_max_tokens: int | None = None,
+        structured_thinking: bool = False,
+    ) -> dict[str, Any]:
+        if self.mode == DualPathMode.PASSTHROUGH:
+            return {
+                "thinking_enabled": None,
+                "max_tokens": requested_max_tokens,
+                "extra_body": {},
+                "policy_reason": "PASSTHROUGH_UNMODIFIED",
+            }
+        return self.pii_policy.resolve(
+            scrub_pii=scrub_pii,
+            requested_max_tokens=requested_max_tokens,
+            structured_thinking=structured_thinking,
+        )

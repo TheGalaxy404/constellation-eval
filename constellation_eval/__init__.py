@@ -1,0 +1,50 @@
+"""Constellation v1.0.0: Multi-core cognitive ceiling benchmark & deterministic runtime harness.
+
+Re-exports standalone memory governance, atomic checkpointing, dual-path runtime primitives,
+and frozen v0.5.4 / v0.5.5 evaluators with zero modifications to sealed baseline modules.
+"""
+
+from __future__ import annotations
+
+from constellation_eval.checkpoint import EpisodeCheckpointStore
+from constellation_eval.memory import (
+    CommitCircuitBreaker,
+    MemoryEnvelopeConfig,
+    MemorySnapshot,
+    PreflightResult,
+    check_memory_preflight,
+    estimate_required_commit_headroom_gb,
+    probe_memory_snapshot,
+)
+from constellation_eval.runtime import (
+    CriticDecision,
+    DualPathMode,
+    DualPathSession,
+    ExchangeRecord,
+    PiiThinkingPolicy,
+    QuiescentColdCritic,
+    ScratchpadTombstone,
+    VentedScratchpad,
+)
+
+__version__ = "1.0.0"
+
+__all__ = [
+    "__version__",
+    "CommitCircuitBreaker",
+    "CriticDecision",
+    "DualPathMode",
+    "DualPathSession",
+    "EpisodeCheckpointStore",
+    "ExchangeRecord",
+    "MemoryEnvelopeConfig",
+    "MemorySnapshot",
+    "PiiThinkingPolicy",
+    "PreflightResult",
+    "QuiescentColdCritic",
+    "ScratchpadTombstone",
+    "VentedScratchpad",
+    "check_memory_preflight",
+    "estimate_required_commit_headroom_gb",
+    "probe_memory_snapshot",
+]

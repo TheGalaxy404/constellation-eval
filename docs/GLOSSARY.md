@@ -42,3 +42,11 @@ Concise reference for column headers, solver arms, and telemetry flags emitted b
 | **`Uncov`** | Turns routed cleanly via `SCALAR_UNCOVERED` (`REGISTRY_UNCOVERED = True`). |
 | **`slice=v1/v2/v2.1` & `drop=0`** | `SLICE_TEXT_VERSION` in `src/pointer_router.py` (`v1`: legacy ASCII strip; `v2`: 6-stage deterministic math/Greek cleaner with `0 / 2,674` dropped `L`/`N` chars; `v2.1`: adds post-`NFKC` `U+2044 -> /` and ASCII cleaning on page titles/section headers). |
 | **`Avg R-Tok`** | Mean reasoning/thinking tokens per sample or 4-turn chain across succeeded samples (`sample_sum`). |
+
+## 3. `Constellation v1.0.0` Multi-Core & Runtime Harness Terms (`constellation_eval/`)
+
+- **`diversity_v2` (`1.0.0-div2`, `src/multicore_scorers.py`):** Zero-embedding deterministic structural orthogonality scorer for Core 5 combining contrast-clause stripping, stemmed title independence (`max_name_overlap < 0.50`), novel mechanism stem distance (`min_mech_jaccard_dist >= 0.55`, `>= 3` unique stems/option), quantitative `sub_params` design-lever separation (`>= 5%` shift on `>= 1` knob or `0.0` title overlap), and 3-way single-family collapse veto. Legacy `closed_list_passed` remains recorded in metadata for lossless `v0.5.5` comparison.
+- **Three-Axis Memory Governance (`constellation_eval/memory.py`):** Second-zero `check_memory_preflight()` (Physical RAM + OS Commit Charge + Dedicated VRAM) paired with mid-run `CommitCircuitBreaker` (`~88%` commit threshold triggering early lifecycle unload/cooldown).
+- **`EpisodeCheckpointStore` (`constellation_eval/checkpoint.py`):** Atomic `.tmp -> fsync -> os.replace` manifest enabling idempotent `--resume` across chunked runs without manual stub cleanup.
+- **`DualPathSession` (`constellation_eval/runtime.py`):** Explicit separation between `PASSTHROUGH` (zero-injection baseline) and `GOVERNED` (opt-in `PiiThinkingPolicy`, `#47` `VentedScratchpad`, and `QuiescentColdCritic`).
+- **`QuiescentColdCritic` (`constellation_eval/runtime.py`):** Isolated cold-context auditor armed at exchange `7`, firing on the next quiescent transaction boundary (hard ceiling `10`) or immediately on a deterministic pre-filter hit, receiving strictly `(1)` immutable invariant ledger, `(2)` artifact diffs, and `(3)` raw action-result logs (`0` worker prose).

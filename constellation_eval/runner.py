@@ -1,0 +1,381 @@
+"""Cross-platform chunked benchmark runner with pluggable backends and commit circuit-breaking.
+
+Replaces hardcoded host-specific PowerShell runners with repo-relative pure-Python
+orchestration supporting --backend lms (LM Studio lifecycle resets) and --backend external
+(standalone llama.cpp, Ollama, vLLM, or cloud APIs), atomic --resume, and --smoke runs.
+"""
+
+from __future__ import annotations
+
+import os
+import shutil
+import subprocess
+import sys
+import time
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Protocol
+
+from constellation_eval.checkpoint import EpisodeCheckpointStore
+from constellation_eval.memory import (
+    CommitCircuitBreaker,
+    MemoryEnvelopeConfig,
+    check_memory_preflight,
+    probe_memory_snapshot,
+)
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+
+
+@dataclass(frozen=True)
+class ChunkSpec:
+    """Declarative specification for one isolated Inspect AI evaluation chunk."""
+
+    label: str
+    task_spec: str
+    task_args: tuple[str, ...] = ()
+    context_length: int = 8192
+    max_tokens: int = 6144
+    thinking_enabled: bool = True
+
+
+class LifecycleBackend(Protocol):
+    """Pluggable model lifecycle controller (LM Studio vs external server/API)."""
+
+    name: str
+
+    def prepare_chunk(self, chunk: ChunkSpec, dry_run: bool = False) -> None: ...
+    def unload_all(self, dry_run: bool = False) -> None: ...
+
+
+class LmsBackend:
+    """Local LM Studio CLI lifecycle manager with Vulkan host-commit teardown resets."""
+
+    name = "lms"
+
+    def __init__(
+        self,
+        model_id: str,
+        server_port: int = 1235,
+        ttl_seconds: int = 600,
+        unload_cooldown_s: float = 8.0,
+        lms_exe: str | None = None,
+    ) -> None:
+        self.model_id = model_id
+        self.server_port = int(server_port)
+        self.ttl_seconds = int(ttl_seconds)
+        self.unload_cooldown_s = float(unload_cooldown_s)
+        self.lms_exe = lms_exe or self._discover_lms()
+
+    @staticmethod
+    def _discover_lms() -> str:
+        found = shutil.which("lms")
+        if found:
+            return found
+        home_bin = Path.home() / ".lmstudio" / "bin" / ("lms.exe" if os.name == "nt" else "lms")
+        return str(home_bin) if home_bin.exists() else "lms"
+
+    def _run_quiet(self, args: list[str], timeout: int = 120) -> int:
+        proc = subprocess.run(
+            [self.lms_exe, *args],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=timeout,
+            check=False,
+        )
+        return int(proc.returncode)
+
+    def unload_all(self, dry_run: bool = False) -> None:
+        if dry_run:
+            return
+        self._run_quiet(["unload", "--all"], timeout=45)
+
+    def prepare_chunk(self, chunk: ChunkSpec, dry_run: bool = False) -> None:
+        if dry_run:
+            return
+        self.unload_all(dry_run=False)
+        if self.unload_cooldown_s > 0:
+            time.sleep(self.unload_cooldown_s)
+        self._run_quiet(["server", "start", "--port", str(self.server_port)], timeout=45)
+        time.sleep(2.0)
+        rc = self._run_quiet(
+            [
+                "load",
+                self.model_id,
+                "-c",
+                str(chunk.context_length),
+                "--gpu",
+                "max",
+                "--ttl",
+                str(self.ttl_seconds),
+                "-y",
+            ],
+            timeout=180,
+        )
+        if rc != 0:
+            raise RuntimeError(f"lms load failed for {self.model_id} at -c {chunk.context_length} (exit={rc})")
+        time.sleep(3.0)
+
+
+class ExternalBackend:
+    """No-op lifecycle backend for standalone llama.cpp, Ollama, vLLM, or cloud APIs."""
+
+    name = "external"
+
+    def prepare_chunk(self, chunk: ChunkSpec, dry_run: bool = False) -> None:
+        return None
+
+    def unload_all(self, dry_run: bool = False) -> None:
+        return None
+
+
+def build_suite_chunks(suite: str) -> list[ChunkSpec]:
+    """Return declarative chunk plan for smoke, baseline, stage2, or single-core suites."""
+    key = suite.lower().strip()
+    if key == "smoke":
+        return [
+            ChunkSpec("SMOKE-CORE1-A3", "src/tasks.py@multicore_adversarial_provenance_eval", ("arm=a3", "slice_start=0", "slice_end=1"), 12288, 6144),
+            ChunkSpec("SMOKE-CORE2-A3", "src/tasks.py@composure_drift_eval", ("arm=a3", "slice_start=0", "slice_end=1"), 12288, 6144),
+            ChunkSpec("SMOKE-CORE3-CLOUD", "src/tasks.py@skill_router_eval", ("host=cloud", "slice_start=0", "slice_end=2"), 4096, 2048, thinking_enabled=False),
+            ChunkSpec("SMOKE-CORE4-TEXT", "src/tasks.py@vault_ops_ingestion_eval", ("modality_filter=text", "thinking_mode=default", "sample_id=C4-TXT-01"), 8192, 6144),
+            ChunkSpec("SMOKE-CORE5-T0", "src/tasks.py@divergent_invariant_eval", ("temperature=0.0", "seed=0", "slice_start=0", "slice_end=1"), 10240, 8192),
+        ]
+    if key == "core1":
+        return [
+            ChunkSpec("CORE1-ARMB-P1", "src/tasks.py@multicore_adversarial_provenance_eval", ("arm=arm_b", "slice_start=0", "slice_end=6"), 12288, 6144),
+            ChunkSpec("CORE1-ARMB-P2", "src/tasks.py@multicore_adversarial_provenance_eval", ("arm=arm_b", "slice_start=6", "slice_end=12"), 12288, 6144),
+            ChunkSpec("CORE1-A3-P1", "src/tasks.py@multicore_adversarial_provenance_eval", ("arm=a3", "slice_start=0", "slice_end=4"), 12288, 6144),
+            ChunkSpec("CORE1-A3-P2", "src/tasks.py@multicore_adversarial_provenance_eval", ("arm=a3", "slice_start=4", "slice_end=8"), 12288, 6144),
+            ChunkSpec("CORE1-A3-P3", "src/tasks.py@multicore_adversarial_provenance_eval", ("arm=a3", "slice_start=8", "slice_end=12"), 12288, 6144),
+        ]
+    if key == "core2":
+        return [
+            ChunkSpec("CORE2-ARMB-P1", "src/tasks.py@composure_drift_eval", ("arm=arm_b", "slice_start=0", "slice_end=4"), 12288, 6144),
+            ChunkSpec("CORE2-ARMB-P2", "src/tasks.py@composure_drift_eval", ("arm=arm_b", "slice_start=4", "slice_end=8"), 12288, 6144),
+            ChunkSpec("CORE2-ARMB-P3", "src/tasks.py@composure_drift_eval", ("arm=arm_b", "slice_start=8", "slice_end=12"), 12288, 6144),
+            ChunkSpec("CORE2-A3-P1", "src/tasks.py@composure_drift_eval", ("arm=a3", "slice_start=0", "slice_end=3"), 12288, 6144),
+            ChunkSpec("CORE2-A3-P2", "src/tasks.py@composure_drift_eval", ("arm=a3", "slice_start=3", "slice_end=6"), 12288, 6144),
+            ChunkSpec("CORE2-A3-P3", "src/tasks.py@composure_drift_eval", ("arm=a3", "slice_start=6", "slice_end=9"), 12288, 6144),
+            ChunkSpec("CORE2-A3-P4", "src/tasks.py@composure_drift_eval", ("arm=a3", "slice_start=9", "slice_end=12"), 12288, 6144),
+        ]
+    if key == "core3":
+        chunks: list[ChunkSpec] = []
+        for host in ("desktop", "cloud"):
+            for idx, (s, e) in enumerate(((0, 18), (18, 36), (36, 54), (54, 70)), start=1):
+                chunks.append(
+                    ChunkSpec(
+                        f"CORE3-{host.upper()}-P{idx}",
+                        "src/tasks.py@skill_router_eval",
+                        (f"host={host}", f"slice_start={s}", f"slice_end={e}"),
+                        4096,
+                        2048,
+                        thinking_enabled=False,
+                    )
+                )
+        chunks.append(
+            ChunkSpec("CORE3-CLOUD-HOPS", "src/tasks.py@skill_router_vault_hop_eval", ("host=cloud",), 4096, 2048, thinking_enabled=False)
+        )
+        return chunks
+    if key == "core4":
+        return [
+            ChunkSpec("CORE4-TEXT-6144", "src/tasks.py@vault_ops_ingestion_eval", ("modality_filter=text", "thinking_mode=default"), 8192, 6144),
+            ChunkSpec("CORE4-IMG-6144", "src/tasks.py@vault_ops_ingestion_eval", ("modality_filter=image", "thinking_mode=default"), 8192, 6144),
+        ]
+    if key == "core5":
+        chunks = [
+            ChunkSpec("CORE5-T0-S0-P1", "src/tasks.py@divergent_invariant_eval", ("temperature=0.0", "seed=0", "slice_start=0", "slice_end=6"), 10240, 8192),
+            ChunkSpec("CORE5-T0-S0-P2", "src/tasks.py@divergent_invariant_eval", ("temperature=0.0", "seed=0", "slice_start=6", "slice_end=12"), 10240, 8192),
+        ]
+        for seed in (0, 1, 2):
+            chunks.append(
+                ChunkSpec(f"CORE5-T07-S{seed}-P1", "src/tasks.py@divergent_invariant_eval", ("temperature=0.7", f"seed={seed}", "slice_start=0", "slice_end=6"), 10240, 8192)
+            )
+            chunks.append(
+                ChunkSpec(f"CORE5-T07-S{seed}-P2", "src/tasks.py@divergent_invariant_eval", ("temperature=0.7", f"seed={seed}", "slice_start=6", "slice_end=12"), 10240, 8192)
+            )
+        return chunks
+    if key == "stage2":
+        return build_suite_chunks("core4") + build_suite_chunks("core5")
+    if key == "baseline" or key == "all":
+        return (
+            build_suite_chunks("core3")
+            + build_suite_chunks("core1")
+            + build_suite_chunks("core2")
+            + build_suite_chunks("core5")
+            + build_suite_chunks("core4")
+        )
+    raise ValueError(
+        f"Unsupported suite {suite!r}; expected one of: smoke, baseline, stage2, core1, core2, core3, core4, core5"
+    )
+
+
+def enforce_thinking_token_floor(chunk: ChunkSpec, min_floor: int = 6144) -> int:
+    """Enforce v0.5.5 ~4,101-token <thought> ceiling law: thinking chunks need >= 6144 max_tokens."""
+    if chunk.thinking_enabled and chunk.max_tokens < min_floor:
+        return min_floor
+    return chunk.max_tokens
+
+
+def build_inspect_command(
+    chunk: ChunkSpec,
+    model: str,
+    logs_dir: Path,
+    inspect_exe: str | None = None,
+    force_chat_completions: bool = True,
+    min_thinking_floor: int = 6144,
+) -> list[str]:
+    """Build deterministic Inspect AI CLI invocation preserving responses_api=false for local seeds."""
+    exe = inspect_exe or shutil.which("inspect") or str(Path(sys.executable).with_name("inspect.exe" if os.name == "nt" else "inspect"))
+    effective_max_tokens = enforce_thinking_token_floor(chunk, min_floor=min_thinking_floor)
+    cmd = [
+        exe,
+        "eval",
+        chunk.task_spec,
+        "--model",
+        model,
+        "--max-connections",
+        "1",
+        "--max-tokens",
+        str(effective_max_tokens),
+        "--display",
+        "plain",
+        "--log-dir",
+        str(logs_dir),
+    ]
+    if force_chat_completions:
+        cmd.extend(["-M", "responses_api=false"])
+    for ta in chunk.task_args:
+        cmd.extend(["-T", ta])
+    return cmd
+
+
+@dataclass
+class RunSummary:
+    """Structured receipt emitted at the end of a chunked run."""
+
+    suite: str
+    total_chunks: int
+    executed_chunks: int
+    skipped_resumed: int
+    breaker_trips: int
+    dry_run: bool
+    checkpoint_path: Path
+    log_paths: list[Path] = field(default_factory=list)
+
+
+def execute_suite(
+    suite: str,
+    model: str,
+    backend: LifecycleBackend,
+    base_url: str | None = None,
+    api_key: str | None = None,
+    logs_dir: Path | None = None,
+    runs_dir: Path | None = None,
+    resume_path: Path | None = None,
+    memory_config: MemoryEnvelopeConfig | None = None,
+    skip_memory_gate: bool = False,
+    force_chat_completions: bool = True,
+    dry_run: bool = False,
+    exec_fn: Any = None,
+) -> RunSummary:
+    """Execute a suite with second-zero memory gating, atomic --resume, and mid-run commit breaker."""
+    mem_cfg = memory_config or MemoryEnvelopeConfig()
+    logs_root = Path(logs_dir) if logs_dir else (REPO_ROOT / "logs")
+    runs_root = Path(runs_dir) if runs_dir else (REPO_ROOT / "reports" / "runs")
+    logs_root.mkdir(parents=True, exist_ok=True)
+    runs_root.mkdir(parents=True, exist_ok=True)
+
+    chunks = build_suite_chunks(suite)
+    stamp = datetime.now(timezone.utc).strftime("%Y-%m-%d_%H%M")
+    ckpt_path = Path(resume_path) if resume_path else (runs_root / f"constellation_{suite}_{stamp}.checkpoint.json")
+    store = EpisodeCheckpointStore(
+        ckpt_path,
+        run_meta={"suite": suite, "model": model, "backend": backend.name},
+    )
+
+    if not skip_memory_gate and not dry_run and backend.name == "lms":
+        backend.unload_all(dry_run=False)
+        max_ctx = max((c.context_length for c in chunks), default=8192)
+        pref = check_memory_preflight(
+            probe_memory_snapshot(include_vram=True),
+            config=mem_cfg,
+            context_length=max_ctx,
+            require_vram=True,
+        )
+        if not pref.ok:
+            raise RuntimeError("Second-zero memory preflight failed:\n- " + "\n- ".join(pref.errors))
+
+    breaker = CommitCircuitBreaker(config=mem_cfg)
+    executed = 0
+    skipped = 0
+    env = os.environ.copy()
+    if base_url:
+        env["OPENAI_BASE_URL"] = base_url
+    if api_key:
+        env["OPENAI_API_KEY"] = api_key
+    env["PYTHONUNBUFFERED"] = "1"
+
+    try:
+        for chunk in chunks:
+            if store.is_chunk_done(chunk.label):
+                skipped += 1
+                continue
+
+            cmd = build_inspect_command(
+                chunk=chunk,
+                model=model,
+                logs_dir=logs_root,
+                force_chat_completions=force_chat_completions,
+                min_thinking_floor=mem_cfg.min_thinking_max_tokens,
+            )
+            if dry_run:
+                executed += 1
+                continue
+
+            tripped, _msg, _snap = breaker.evaluate(f"pre:{chunk.label}")
+            if tripped:
+                backend.unload_all(dry_run=False)
+
+            backend.prepare_chunk(chunk, dry_run=False)
+            before_logs = {p.resolve() for p in logs_root.glob("*.eval")}
+            t0 = time.monotonic()
+
+            if exec_fn is not None:
+                rc = int(exec_fn(cmd, env, chunk))
+            else:
+                proc = subprocess.run(cmd, cwd=str(REPO_ROOT), env=env, check=False)
+                rc = int(proc.returncode)
+
+            elapsed = time.monotonic() - t0
+            tripped_after, _msg2, snap_after = breaker.evaluate(f"post:{chunk.label}")
+            if tripped_after:
+                backend.unload_all(dry_run=False)
+
+            if rc != 0:
+                store.record_chunk_failure(chunk.label, f"inspect exit={rc}")
+                raise RuntimeError(f"Chunk {chunk.label} failed with exit code {rc}")
+
+            after_logs = sorted(p for p in logs_root.glob("*.eval") if p.resolve() not in before_logs)
+            newest_log = after_logs[-1] if after_logs else None
+            store.record_chunk_success(
+                label=chunk.label,
+                log_path=newest_log,
+                elapsed_s=elapsed,
+                peak_commit_gb=snap_after.commit_used_gb,
+            )
+            executed += 1
+    finally:
+        if not dry_run:
+            backend.unload_all(dry_run=False)
+
+    return RunSummary(
+        suite=suite,
+        total_chunks=len(chunks),
+        executed_chunks=executed,
+        skipped_resumed=skipped,
+        breaker_trips=breaker.trip_count,
+        dry_run=dry_run,
+        checkpoint_path=ckpt_path,
+        log_paths=store.completed_log_paths(),
+    )

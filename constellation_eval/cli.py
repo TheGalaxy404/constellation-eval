@@ -1,0 +1,236 @@
+"""Cross-platform Constellation v1.0.0 CLI (preflight, run, inspect, report)."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+from typing import Any
+
+from inspect_ai.log import read_eval_log
+
+from constellation_eval.memory import (
+    MemoryEnvelopeConfig,
+    check_memory_preflight,
+    probe_memory_snapshot,
+)
+from constellation_eval.runner import (
+    REPO_ROOT,
+    ExternalBackend,
+    LmsBackend,
+    build_inspect_command,
+    build_suite_chunks,
+    execute_suite,
+)
+
+
+def inspect_episode(episode_id: str, logs_dir: Path | None = None, limit: int = 10) -> list[dict[str, Any]]:
+    """Search .eval logs offline for a specific episode ID and return structured receipts."""
+    root = Path(logs_dir) if logs_dir else (REPO_ROOT / "logs")
+    if not root.exists():
+        return []
+    target = episode_id.strip().lower()
+    matches: list[dict[str, Any]] = []
+    for lp in sorted(root.glob("*.eval"), reverse=True):
+        try:
+            log = read_eval_log(str(lp))
+        except Exception:
+            continue
+        for sample in log.samples or []:
+            if str(sample.id).strip().lower() != target:
+                continue
+            sc = next(iter((sample.scores or {}).values()), None)
+            meta = dict((sc.metadata if sc and sc.metadata else {}) or {})
+            matches.append(
+                {
+                    "log_name": lp.name,
+                    "task": log.eval.task,
+                    "task_args": dict(log.eval.task_args or {}),
+                    "model": str(log.eval.model),
+                    "id": str(sample.id),
+                    "score": str(sc.value) if sc else "NONE",
+                    "answer": str(sc.answer) if (sc and sc.answer) else "",
+                    "explanation": str(sc.explanation) if (sc and sc.explanation) else "",
+                    "completion_chars": len((sample.output.completion if sample.output else "") or ""),
+                    "metadata_summary": {
+                        k: meta[k]
+                        for k in (
+                            "scorer_version",
+                            "trajectory",
+                            "all_invariants_ok",
+                            "diversity_v2_ok",
+                            "all_kill_switches_ok",
+                            "must_scrub_leaks",
+                            "must_preserve_hits",
+                            "hallucinated_digit_count",
+                            "arm",
+                            "host",
+                        )
+                        if k in meta
+                    },
+                }
+            )
+            if len(matches) >= limit:
+                return matches
+    return matches
+
+
+def _cmd_preflight(args: argparse.Namespace) -> int:
+    snap = probe_memory_snapshot(include_vram=not args.no_vram)
+    cfg = MemoryEnvelopeConfig(
+        max_idle_vram_gb=args.max_idle_vram_gb,
+        min_free_ram_gb=args.min_free_ram_gb,
+        min_commit_headroom_gb=args.min_commit_headroom_gb,
+    )
+    res = check_memory_preflight(
+        snap,
+        config=cfg,
+        context_length=args.context_length,
+        require_vram=not args.no_vram,
+    )
+    print(f"Host ({snap.platform_name}): {snap.summary_line()}")
+    for w in res.warnings:
+        print(f"WARN: {w}")
+    for e in res.errors:
+        print(f"FAIL: {e}")
+    print(f"PREFLIGHT: {'PASS' if res.ok else 'FAIL'}")
+    return 0 if res.ok else 2
+
+
+def _cmd_run(args: argparse.Namespace) -> int:
+    if args.backend == "lms":
+        model_id = args.model.removeprefix("openai/")
+        backend = LmsBackend(model_id=model_id, server_port=args.server_port)
+    else:
+        backend = ExternalBackend()
+
+    if args.dry_run:
+        chunks = build_suite_chunks(args.suite)
+        logs_dir = Path(args.logs_dir) if args.logs_dir else (REPO_ROOT / "logs")
+        print(f"DRY-RUN suite={args.suite} | backend={backend.name} | chunks={len(chunks)}")
+        for c in chunks:
+            cmd = build_inspect_command(
+                c,
+                model=args.model,
+                logs_dir=logs_dir,
+                force_chat_completions=not args.allow_responses_api,
+            )
+            print(f"  - {c.label} (-c {c.context_length}, max_tokens={c.max_tokens}): {' '.join(cmd)}")
+        return 0
+
+    summary = execute_suite(
+        suite=args.suite,
+        model=args.model,
+        backend=backend,
+        base_url=args.base_url,
+        api_key=args.api_key,
+        logs_dir=Path(args.logs_dir) if args.logs_dir else None,
+        runs_dir=Path(args.runs_dir) if args.runs_dir else None,
+        resume_path=Path(args.resume) if args.resume else None,
+        skip_memory_gate=bool(args.skip_memory_gate),
+        force_chat_completions=not args.allow_responses_api,
+        dry_run=False,
+    )
+    print(
+        f"RUN COMPLETE | suite={summary.suite} | executed={summary.executed_chunks}/{summary.total_chunks} | "
+        f"resumed_skipped={summary.skipped_resumed} | breaker_trips={summary.breaker_trips} | "
+        f"checkpoint={summary.checkpoint_path}"
+    )
+    return 0
+
+
+def _cmd_inspect(args: argparse.Namespace) -> int:
+    rows = inspect_episode(
+        args.episode_id,
+        logs_dir=Path(args.logs_dir) if args.logs_dir else None,
+        limit=args.limit,
+    )
+    if args.json:
+        print(json.dumps(rows, indent=2))
+        return 0 if rows else 1
+    if not rows:
+        print(f"No logged samples found matching episode_id={args.episode_id!r}.")
+        return 1
+    for r in rows:
+        print(
+            f"[{r['score']}] {r['id']} | {r['task']} {r['task_args']} | {r['log_name']} | "
+            f"chars={r['completion_chars']} | {r['answer']}"
+        )
+        if r["metadata_summary"]:
+            print(f"    meta: {r['metadata_summary']}")
+    return 0
+
+
+def _cmd_report(args: argparse.Namespace) -> int:
+    if str(REPO_ROOT) not in sys.path:
+        sys.path.insert(0, str(REPO_ROOT))
+    from scripts.export_v055_report import summarize_logs
+
+    report = summarize_logs([Path(p) for p in args.logs], rescore=bool(args.rescore))
+    if args.output:
+        out_p = Path(args.output)
+        out_p.parent.mkdir(parents=True, exist_ok=True)
+        out_p.write_text(report, encoding="utf-8")
+    print(report)
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="constellation-eval",
+        description="Constellation v1.0.0 cross-platform multi-core benchmark & memory-governed CLI.",
+    )
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p_pre = sub.add_parser("preflight", help="Run second-zero 3-axis memory envelope check (RAM, OS Commit, VRAM).")
+    p_pre.add_argument("--context-length", type=int, default=12288)
+    p_pre.add_argument("--max-idle-vram-gb", type=float, default=1.75)
+    p_pre.add_argument("--min-free-ram-gb", type=float, default=6.0)
+    p_pre.add_argument("--min-commit-headroom-gb", type=float, default=21.0)
+    p_pre.add_argument("--no-vram", action="store_true", help="Skip dedicated VRAM probe (e.g. cloud API runs).")
+    p_pre.set_defaults(func=_cmd_preflight)
+
+    p_run = sub.add_parser("run", help="Run a chunked evaluation suite with memory circuit-breaking and --resume.")
+    p_run.add_argument(
+        "--suite",
+        default="smoke",
+        choices=("smoke", "baseline", "stage2", "core1", "core2", "core3", "core4", "core5"),
+    )
+    p_run.add_argument("--backend", default="lms", choices=("lms", "external"))
+    p_run.add_argument("--model", default="openai/google/gemma-4-26b-a4b-qat")
+    p_run.add_argument("--base-url", default="http://127.0.0.1:1235/v1")
+    p_run.add_argument("--api-key", default="lm-studio")
+    p_run.add_argument("--server-port", type=int, default=1235)
+    p_run.add_argument("--logs-dir", default="")
+    p_run.add_argument("--runs-dir", default="")
+    p_run.add_argument("--resume", default="", help="Path to an existing atomic .checkpoint.json manifest.")
+    p_run.add_argument("--skip-memory-gate", action="store_true")
+    p_run.add_argument("--allow-responses-api", action="store_true", help="Omit -M responses_api=false.")
+    p_run.add_argument("--dry-run", action="store_true")
+    p_run.set_defaults(func=_cmd_run)
+
+    p_ins = sub.add_parser("inspect", help="Inspect a specific episode ID offline across logs/*.eval.")
+    p_ins.add_argument("episode_id", help="Sample ID to inspect (e.g. MC1-HSY-01, C4-IMG-02, MC5-06).")
+    p_ins.add_argument("--logs-dir", default="")
+    p_ins.add_argument("--limit", type=int, default=10)
+    p_ins.add_argument("--json", action="store_true")
+    p_ins.set_defaults(func=_cmd_inspect)
+
+    p_rep = sub.add_parser("report", help="Export merged rollup report (optional offline --rescore).")
+    p_rep.add_argument("logs", nargs="+", help="Paths to .eval log files.")
+    p_rep.add_argument("--rescore", action="store_true")
+    p_rep.add_argument("-o", "--output", default="")
+    p_rep.set_defaults(func=_cmd_report)
+
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    return int(args.func(args))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
