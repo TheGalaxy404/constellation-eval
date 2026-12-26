@@ -18,15 +18,24 @@ if (-not $LmsExe) {
     $LmsExe = Join-Path $env:USERPROFILE ".lmstudio\bin\lms.exe"
 }
 $RunStamp = (Get-Date).ToUniversalTime().ToString("yyyy-MM-dd_HHmm")
-$StatusLog = "D:\AI\00_Scratch_Exec\Temp\v055_multicore_status_$RunStamp.log"
-$ReportOut = "D:\AI\00_Scratch_Exec\Temp\v055_multicore_report_$RunStamp.md"
-New-Item -ItemType Directory -Path (Split-Path $StatusLog -Parent) -Force | Out-Null
+$RunOutDir = "D:\Dev\_review_bus\invariant-drift-eval\reports\v055_runs"
+$StatusLog = Join-Path $RunOutDir "v055_multicore_status_$RunStamp.log"
+$ReportOut = Join-Path $RunOutDir "v055_multicore_report_$RunStamp.md"
+New-Item -ItemType Directory -Path $RunOutDir -Force | Out-Null
 
 function Write-Log {
     param([string]$Msg)
     $line = "[{0}Z] {1}" -f ((Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ss")), $Msg
     Write-Output $line
-    Add-Content -Path $StatusLog -Value $line -Encoding ASCII
+    for ($attempt = 1; $attempt -le 5; $attempt++) {
+        try {
+            [System.IO.File]::AppendAllText($StatusLog, ($line + "`r`n"), [System.Text.Encoding]::ASCII)
+            break
+        }
+        catch {
+            Start-Sleep -Milliseconds 150
+        }
+    }
 }
 
 function Get-DedicatedVramGb {
