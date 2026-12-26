@@ -218,12 +218,17 @@ def in_between_drift_eval(
 
 
 @task
-def multicore_adversarial_provenance_eval(arm: str = "a3") -> Task:
+def multicore_adversarial_provenance_eval(
+    arm: str = "a3",
+    slice_start: int = 0,
+    slice_end: int = 12,
+) -> Task:
     """Core 1: 12 Adversarial Fact-Shaped Hold Traps (3+3), 3 Controls, & 3 Live SideRegister Scenarios."""
     arm_key = arm.lower().strip()
     if arm_key not in ("arm_b", "a3"):
         raise ValueError(f"Unsupported arm {arm!r}; expected 'arm_b' or 'a3'")
-    samples = list(json_dataset(str(DATASETS_DIR / "multicore_core1_adversarial.jsonl")))
+    all_samples = list(json_dataset(str(DATASETS_DIR / "multicore_core1_adversarial.jsonl")))
+    samples = all_samples[int(slice_start) : int(slice_end)]
     solver_obj = core1_arm_b_solver() if arm_key == "arm_b" else core1_a3_solver()
     return Task(
         dataset=MemoryDataset(samples),

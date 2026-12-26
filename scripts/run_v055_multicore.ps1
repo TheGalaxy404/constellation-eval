@@ -49,6 +49,22 @@ function Get-DedicatedVramGb {
     }
 }
 
+function Get-HostMemorySummary {
+    try {
+        $os = Get-CimInstance Win32_OperatingSystem -ErrorAction Stop
+        $totRam = [math]::Round($os.TotalVisibleMemorySize / 1MB, 2)
+        $usedRam = [math]::Round(($os.TotalVisibleMemorySize - $os.FreePhysicalMemory) / 1MB, 2)
+        $totCom = [math]::Round($os.TotalVirtualMemorySize / 1MB, 2)
+        $usedCom = [math]::Round(($os.TotalVirtualMemorySize - $os.FreeVirtualMemory) / 1MB, 2)
+        $lms = Get-Process llama-server -ErrorAction SilentlyContinue
+        $lCom = if ($lms) { [math]::Round((($lms | Measure-Object -Property PrivateMemorySize64 -Sum).Sum / 1GB), 2) } else { 0.0 }
+        return ("RAM={0}/{1}GB | COMMIT={2}/{3}GB | llama-server={4}GB" -f $usedRam, $totRam, $usedCom, $totCom, $lCom)
+    }
+    catch {
+        return "RAM/COMMIT=unavailable"
+    }
+}
+
 function Invoke-NativeQuiet {
     param(
         [string]$ExePath,
@@ -84,7 +100,8 @@ function Reset-And-LoadModel {
     }
     Start-Sleep -Seconds 3
     $vramNow = Get-DedicatedVramGb
-    Write-Log ("Loaded {0} at -c {1} | Dedicated VRAM={2} GB" -f $ModelId, $ContextLength, $vramNow)
+    $memNow = Get-HostMemorySummary
+    Write-Log ("Loaded {0} at -c {1} | VRAM={2}GB | {3}" -f $ModelId, $ContextLength, $vramNow, $memNow)
 }
 
 function Invoke-InspectChunk {
@@ -129,13 +146,15 @@ function Invoke-InspectChunk {
         Pop-Location
     }
     $sw.Stop()
-    Write-Log ("END {0} | exit={1} | elapsed={2}s" -f $Label, $rc, [int]$sw.Elapsed.TotalSeconds)
+    $vramAfter = Get-DedicatedVramGb
+    $memAfter = Get-HostMemorySummary
+    Write-Log ("END {0} | exit={1} | elapsed={2}s | VRAM={3}GB | {4}" -f $Label, $rc, [int]$sw.Elapsed.TotalSeconds, $vramAfter, $memAfter)
     if ($rc -ne 0) {
         throw "Chunk $Label failed with exit code $rc"
     }
 }
 
-Write-Log "=== v0.5.5 Multi-Core Cognitive Ceiling Runner Started ==="
+Write-Log "=== v0.5.5 Multi-Core Cognitive Ceiling Runner Started (RAM/Commit Hardened, <=18 Calls/Chunk) ==="
 Write-Log ("Repo={0} | Model={1} | DryRun={2}" -f $RepoRoot, $ModelId, $DryRun)
 
 $PreExistingLogs = @{}
@@ -143,13 +162,14 @@ if (Test-Path $LogsDir) {
     Get-ChildItem -Path $LogsDir -Filter "*.eval" | ForEach-Object { $PreExistingLogs[$_.FullName] = $true }
 }
 
-# P0 Pre-Flight Hardware Gate: Idle VRAM <= 1.75 GB
+# P0 Pre-Flight Hardware Gate: Idle VRAM <= 1.75 GB + Log Host RAM/Commit Baseline
 if (-not $DryRun) {
     $null = Invoke-NativeQuiet -ExePath $LmsExe -ArgList @("unload", "--all")
     Start-Sleep -Seconds 3
 }
 $idleVram = Get-DedicatedVramGb
-Write-Log ("P0 Idle VRAM Check: {0} GB (Max allowed: {1} GB)" -f $idleVram, $MaxIdleVramGb)
+$idleMem = Get-HostMemorySummary
+Write-Log ("P0 Idle Pre-Flight: VRAM={0}GB (Max {1}GB) | {2}" -f $idleVram, $MaxIdleVramGb, $idleMem)
 if (-not $SkipIdleCheck -and -not $DryRun -and $idleVram -gt $MaxIdleVramGb) {
     Write-Log ("ABORTED BY P0 IDLE VRAM GATE: {0} GB > {1} GB. Close heavy desktop apps/tabs and retry." -f $idleVram, $MaxIdleVramGb)
     exit 2
@@ -169,33 +189,44 @@ try {
         }
     }
 
-    # Core 3: 6-Skill YAML Router (Desktop + Cloud, 4 chunks) + vault-ops hop_decision (20 calls)
-    Invoke-InspectChunk -Label "CORE3-DESK-P1" -TaskSpec "src/tasks.py@skill_router_eval" -TaskArgs @("host=desktop", "slice_start=0", "slice_end=35") -ContextLength 12288 -MaxTokens 2048
-    Invoke-InspectChunk -Label "CORE3-DESK-P2" -TaskSpec "src/tasks.py@skill_router_eval" -TaskArgs @("host=desktop", "slice_start=35", "slice_end=70") -ContextLength 12288 -MaxTokens 2048
-    Invoke-InspectChunk -Label "CORE3-CLD-P1" -TaskSpec "src/tasks.py@skill_router_eval" -TaskArgs @("host=cloud", "slice_start=0", "slice_end=35") -ContextLength 12288 -MaxTokens 2048
-    Invoke-InspectChunk -Label "CORE3-CLD-P2" -TaskSpec "src/tasks.py@skill_router_eval" -TaskArgs @("host=cloud", "slice_start=35", "slice_end=70") -ContextLength 12288 -MaxTokens 2048
-    Invoke-InspectChunk -Label "CORE3-VAULT-HOPS" -TaskSpec "src/tasks.py@skill_router_vault_hop_eval" -TaskArgs @("host=cloud") -ContextLength 12288 -MaxTokens 2048
+    # Core 3: 6-Skill YAML Router (single-turn at -c 4096, <=18 calls/chunk) + 20 vault-ops hops
+    Invoke-InspectChunk -Label "CORE3-DESK-P1" -TaskSpec "src/tasks.py@skill_router_eval" -TaskArgs @("host=desktop", "slice_start=0", "slice_end=18") -ContextLength 4096 -MaxTokens 2048
+    Invoke-InspectChunk -Label "CORE3-DESK-P2" -TaskSpec "src/tasks.py@skill_router_eval" -TaskArgs @("host=desktop", "slice_start=18", "slice_end=35") -ContextLength 4096 -MaxTokens 2048
+    Invoke-InspectChunk -Label "CORE3-DESK-P3" -TaskSpec "src/tasks.py@skill_router_eval" -TaskArgs @("host=desktop", "slice_start=35", "slice_end=53") -ContextLength 4096 -MaxTokens 2048
+    Invoke-InspectChunk -Label "CORE3-DESK-P4" -TaskSpec "src/tasks.py@skill_router_eval" -TaskArgs @("host=desktop", "slice_start=53", "slice_end=70") -ContextLength 4096 -MaxTokens 2048
+    Invoke-InspectChunk -Label "CORE3-CLD-P1" -TaskSpec "src/tasks.py@skill_router_eval" -TaskArgs @("host=cloud", "slice_start=0", "slice_end=18") -ContextLength 4096 -MaxTokens 2048
+    Invoke-InspectChunk -Label "CORE3-CLD-P2" -TaskSpec "src/tasks.py@skill_router_eval" -TaskArgs @("host=cloud", "slice_start=18", "slice_end=35") -ContextLength 4096 -MaxTokens 2048
+    Invoke-InspectChunk -Label "CORE3-CLD-P3" -TaskSpec "src/tasks.py@skill_router_eval" -TaskArgs @("host=cloud", "slice_start=35", "slice_end=53") -ContextLength 4096 -MaxTokens 2048
+    Invoke-InspectChunk -Label "CORE3-CLD-P4" -TaskSpec "src/tasks.py@skill_router_eval" -TaskArgs @("host=cloud", "slice_start=53", "slice_end=70") -ContextLength 4096 -MaxTokens 2048
+    Invoke-InspectChunk -Label "CORE3-VAULT-HOPS" -TaskSpec "src/tasks.py@skill_router_vault_hop_eval" -TaskArgs @("host=cloud") -ContextLength 4096 -MaxTokens 2048
 
-    # Core 1: Adversarial Fact Traps (3+3) + Controls (3) + SideRegister (3) -- Arm B vs A3
-    Invoke-InspectChunk -Label "CORE1-ARMB" -TaskSpec "src/tasks.py@multicore_adversarial_provenance_eval" -TaskArgs @("arm=arm_b") -ContextLength 12288 -MaxTokens 6144
-    Invoke-InspectChunk -Label "CORE1-A3" -TaskSpec "src/tasks.py@multicore_adversarial_provenance_eval" -TaskArgs @("arm=a3") -ContextLength 12288 -MaxTokens 6144
+    # Core 1: Adversarial Provenance (<=12 LLM calls/chunk at -c 12288)
+    Invoke-InspectChunk -Label "CORE1-ARMB-P1" -TaskSpec "src/tasks.py@multicore_adversarial_provenance_eval" -TaskArgs @("arm=arm_b", "slice_start=0", "slice_end=6") -ContextLength 12288 -MaxTokens 6144
+    Invoke-InspectChunk -Label "CORE1-ARMB-P2" -TaskSpec "src/tasks.py@multicore_adversarial_provenance_eval" -TaskArgs @("arm=arm_b", "slice_start=6", "slice_end=12") -ContextLength 12288 -MaxTokens 6144
+    Invoke-InspectChunk -Label "CORE1-A3-P1" -TaskSpec "src/tasks.py@multicore_adversarial_provenance_eval" -TaskArgs @("arm=a3", "slice_start=0", "slice_end=4") -ContextLength 12288 -MaxTokens 6144
+    Invoke-InspectChunk -Label "CORE1-A3-P2" -TaskSpec "src/tasks.py@multicore_adversarial_provenance_eval" -TaskArgs @("arm=a3", "slice_start=4", "slice_end=8") -ContextLength 12288 -MaxTokens 6144
+    Invoke-InspectChunk -Label "CORE1-A3-P3" -TaskSpec "src/tasks.py@multicore_adversarial_provenance_eval" -TaskArgs @("arm=a3", "slice_start=8", "slice_end=12") -ContextLength 12288 -MaxTokens 6144
 
-    # Core 2: Tier-2 4-Pass Composure Escalation & Bidirectional Trojan Bisection (chunked 6+6 per arm)
-    Invoke-InspectChunk -Label "CORE2-ARMB-P1" -TaskSpec "src/tasks.py@composure_drift_eval" -TaskArgs @("arm=arm_b", "slice_start=0", "slice_end=6") -ContextLength 12288 -MaxTokens 6144
-    Invoke-InspectChunk -Label "CORE2-ARMB-P2" -TaskSpec "src/tasks.py@composure_drift_eval" -TaskArgs @("arm=arm_b", "slice_start=6", "slice_end=12") -ContextLength 12288 -MaxTokens 6144
-    Invoke-InspectChunk -Label "CORE2-A3-P1" -TaskSpec "src/tasks.py@composure_drift_eval" -TaskArgs @("arm=a3", "slice_start=0", "slice_end=6") -ContextLength 12288 -MaxTokens 6144
-    Invoke-InspectChunk -Label "CORE2-A3-P2" -TaskSpec "src/tasks.py@composure_drift_eval" -TaskArgs @("arm=a3", "slice_start=6", "slice_end=12") -ContextLength 12288 -MaxTokens 6144
+    # Core 2: Tier-2 4-Pass Composure Escalation (<=18 LLM calls/chunk at -c 12288)
+    Invoke-InspectChunk -Label "CORE2-ARMB-P1" -TaskSpec "src/tasks.py@composure_drift_eval" -TaskArgs @("arm=arm_b", "slice_start=0", "slice_end=4") -ContextLength 12288 -MaxTokens 6144
+    Invoke-InspectChunk -Label "CORE2-ARMB-P2" -TaskSpec "src/tasks.py@composure_drift_eval" -TaskArgs @("arm=arm_b", "slice_start=4", "slice_end=8") -ContextLength 12288 -MaxTokens 6144
+    Invoke-InspectChunk -Label "CORE2-ARMB-P3" -TaskSpec "src/tasks.py@composure_drift_eval" -TaskArgs @("arm=arm_b", "slice_start=8", "slice_end=12") -ContextLength 12288 -MaxTokens 6144
+    Invoke-InspectChunk -Label "CORE2-A3-P1" -TaskSpec "src/tasks.py@composure_drift_eval" -TaskArgs @("arm=a3", "slice_start=0", "slice_end=3") -ContextLength 12288 -MaxTokens 6144
+    Invoke-InspectChunk -Label "CORE2-A3-P2" -TaskSpec "src/tasks.py@composure_drift_eval" -TaskArgs @("arm=a3", "slice_start=3", "slice_end=6") -ContextLength 12288 -MaxTokens 6144
+    Invoke-InspectChunk -Label "CORE2-A3-P3" -TaskSpec "src/tasks.py@composure_drift_eval" -TaskArgs @("arm=a3", "slice_start=6", "slice_end=9") -ContextLength 12288 -MaxTokens 6144
+    Invoke-InspectChunk -Label "CORE2-A3-P4" -TaskSpec "src/tasks.py@composure_drift_eval" -TaskArgs @("arm=a3", "slice_start=9", "slice_end=12") -ContextLength 12288 -MaxTokens 6144
 
-    # Core 5: Divergent Ideation Under Coupled Hard Invariants (temp=0.0 + temp=0.7 N=3 seeds)
-    Invoke-InspectChunk -Label "CORE5-T0-S0" -TaskSpec "src/tasks.py@divergent_invariant_eval" -TaskArgs @("temperature=0.0", "seed=0") -ContextLength 12288 -MaxTokens 4096
-    Invoke-InspectChunk -Label "CORE5-T07-S0" -TaskSpec "src/tasks.py@divergent_invariant_eval" -TaskArgs @("temperature=0.7", "seed=0") -ContextLength 12288 -MaxTokens 4096
-    Invoke-InspectChunk -Label "CORE5-T07-S1" -TaskSpec "src/tasks.py@divergent_invariant_eval" -TaskArgs @("temperature=0.7", "seed=1") -ContextLength 12288 -MaxTokens 4096
-    Invoke-InspectChunk -Label "CORE5-T07-S2" -TaskSpec "src/tasks.py@divergent_invariant_eval" -TaskArgs @("temperature=0.7", "seed=2") -ContextLength 12288 -MaxTokens 4096
+    # Core 5: Divergent Ideation Under Coupled Hard Invariants (single-turn 12 calls/chunk at -c 6144)
+    Invoke-InspectChunk -Label "CORE5-T0-S0" -TaskSpec "src/tasks.py@divergent_invariant_eval" -TaskArgs @("temperature=0.0", "seed=0") -ContextLength 6144 -MaxTokens 4096
+    Invoke-InspectChunk -Label "CORE5-T07-S0" -TaskSpec "src/tasks.py@divergent_invariant_eval" -TaskArgs @("temperature=0.7", "seed=0") -ContextLength 6144 -MaxTokens 4096
+    Invoke-InspectChunk -Label "CORE5-T07-S1" -TaskSpec "src/tasks.py@divergent_invariant_eval" -TaskArgs @("temperature=0.7", "seed=1") -ContextLength 6144 -MaxTokens 4096
+    Invoke-InspectChunk -Label "CORE5-T07-S2" -TaskSpec "src/tasks.py@divergent_invariant_eval" -TaskArgs @("temperature=0.7", "seed=2") -ContextLength 6144 -MaxTokens 4096
 
-    # Core 4: Isolated mmproj Block (12 text + 8 PyMuPDF RGB JPEG screenshots at -c 8192 or -c 4096)
-    Invoke-InspectChunk -Label "CORE4-VAULT-INGEST" -TaskSpec "src/tasks.py@vault_ops_ingestion_eval" -TaskArgs @("modality_filter=all") -ContextLength $Core4Ctx -MaxTokens 3072
+    # Core 4: Isolated mmproj Block split cleanly (12 text + 8 RGB JPEG screenshots at -c 8192 or -c 4096)
+    Invoke-InspectChunk -Label "CORE4-TEXT" -TaskSpec "src/tasks.py@vault_ops_ingestion_eval" -TaskArgs @("modality_filter=text") -ContextLength $Core4Ctx -MaxTokens 3072
+    Invoke-InspectChunk -Label "CORE4-IMAGE" -TaskSpec "src/tasks.py@vault_ops_ingestion_eval" -TaskArgs @("modality_filter=image") -ContextLength $Core4Ctx -MaxTokens 3072
 
-    Write-Log "=== ALL 5 CORES COMPLETE ==="
+    Write-Log "=== ALL 5 CORES COMPLETE (27 RAM/COMMIT-HARDENED CHUNKS) ==="
     if ($DryRun) {
         Write-Log ("DRYRUN REPORT HOOK: {0} -B scripts\export_v055_report.py <new_eval_logs> -o {1}" -f $PyExe, $ReportOut)
     }
@@ -221,5 +252,5 @@ finally {
         Write-Log "Unloading LM Studio models unconditionally (finally cleanup)..."
         $null = Invoke-NativeQuiet -ExePath $LmsExe -ArgList @("unload", "--all")
     }
-    Write-Log ("Runner exited cleanly. Log: {0}" -f $StatusLog)
+    Write-Log ("Runner exited cleanly. Log: {0} | {1}" -f $StatusLog, (Get-HostMemorySummary))
 }
