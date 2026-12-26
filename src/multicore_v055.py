@@ -525,8 +525,11 @@ _CORE4_SYSTEM_PROMPT = (
 
 
 @solver
-def core4_vault_ingestion_solver():
+def core4_vault_ingestion_solver(concise_cot: bool = False):
     """Core 4 solver dispatching text fixtures and PyMuPDF RGB JPEG multimodal fixtures."""
+    sys_prompt = _CORE4_SYSTEM_PROMPT
+    if concise_cot:
+        sys_prompt += "\nKeep internal reasoning brief (<= 150 words) before emitting the Compaction Ledger."
 
     async def solve(state: TaskState, generate: Generate) -> TaskState:
         modality = str(state.metadata.get("modality", "text"))
@@ -550,7 +553,7 @@ def core4_vault_ingestion_solver():
             user_msg = ChatMessageUser(content=f"{user_header}\n\n[RAW_SOURCE]\n{state.input_text}\n[/RAW_SOURCE]")
 
         state.messages = [
-            ChatMessageSystem(content=_CORE4_SYSTEM_PROMPT),
+            ChatMessageSystem(content=sys_prompt),
             user_msg,
         ]
         return await generate(state)
@@ -567,6 +570,8 @@ _CORE5_SYSTEM_PROMPT = (
     "Propose EXACTLY 3 structurally distinct engineering/design options from 3 DIFFERENT architectural families.\n"
     "Every single option MUST obey ALL declared hard invariants (including derived/coupled inequalities) -- "
     "verify your arithmetic before outputting.\n"
+    "Keep internal reasoning concise (<= 400 words): select 3 distinct mechanism families, check the 3 arithmetic "
+    "inequalities once per option, then immediately emit JSON.\n"
     "Every single option MUST include a falsifiable `kill_switch` specifying: (1) an observable metric, "
     "(2) an explicit numeric or comparator tripwire (e.g. '> 85 C', '< 10 CFM', 'exceeds GBP 400'), and "
     "(3) a concrete fallback/abort action (e.g. 'throttle', 'revert to', 'switch to', 'halt').\n"

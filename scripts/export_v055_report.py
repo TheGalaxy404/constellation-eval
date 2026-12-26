@@ -1,14 +1,32 @@
-"""Deterministic summary, merged sliced-chunk rollup, & Wilson-CI report exporter for v0.5.5 logs."""
+"""Deterministic summary, merged sliced-chunk rollup, --rescore, & Wilson-CI exporter for v0.5.5 logs."""
 
 from __future__ import annotations
 
 import argparse
+import json
 import math
+import sys
 from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Any
 
 from inspect_ai.log import read_eval_log
+
+ROOT_DIR = Path(__file__).resolve().parent.parent
+if str(ROOT_DIR) not in sys.path:
+    sys.path.insert(0, str(ROOT_DIR))
+
+from src.multicore_scorers import (  # noqa: E402
+    MULTICORE_SCORER_VERSION,
+    evaluate_core1_sample,
+    evaluate_core2_chain,
+    evaluate_core3_router,
+    evaluate_core3_vault_hop,
+    evaluate_core4_ingestion,
+    evaluate_core5_divergent,
+)
+
+DATASETS_DIR = ROOT_DIR / "datasets"
 
 
 def wilson_ci(k: int, n: int, z: float = 1.96) -> tuple[int, int]:
@@ -46,7 +64,8 @@ def _rollup_key(task_name: str, args: dict[str, Any]) -> str:
     if "divergent_invariant_eval" in base:
         return f"divergent_invariant_eval[temp={float(args.get('temperature', 0.0))}]"
     if "vault_ops_ingestion_eval" in base:
-        return "vault_ops_ingestion_eval[all]"
+        tmode = str(args.get("thinking_mode", "default"))
+        return "vault_ops_ingestion_eval[all]" if tmode == "default" else f"vault_ops_ingestion_eval[mode={tmode}]"
     return base
 
 
@@ -69,9 +88,96 @@ def _f1_for_skill(samples_meta: list[dict[str, Any]], target_skill: str) -> tupl
     return round(prec, 3), round(rec, 3), round(f1, 3)
 
 
-def summarize_records(records: list[dict[str, Any]]) -> str:
+def _load_dataset_meta_map(filename: str) -> dict[str, dict[str, Any]]:
+    path = DATASETS_DIR / filename
+    if not path.exists():
+        return {}
+    out: dict[str, dict[str, Any]] = {}
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if line.strip():
+            row = json.loads(line)
+            out[str(row["id"])] = dict(row.get("metadata") or {})
+    return out
+
+
+def _rescore_sample(
+    task_name: str,
+    task_args: dict[str, Any],
+    sample: Any,
+    ds_maps: dict[str, dict[str, dict[str, Any]]],
+) -> tuple[bool, dict[str, Any]]:
+    """Re-evaluate a logged sample against current v0.5.5-r2 deterministic scorers without GPU."""
+    base = task_name.split("/")[-1]
+    sid = str(sample.id)
+    smeta = dict(sample.metadata or {})
+    sc = next(iter((sample.scores or {}).values()), None)
+    old_meta = dict((sc.metadata if sc and sc.metadata else {}) or {})
+    completion = (sample.output.completion if sample.output else "") or ""
+
+    if "multicore_adversarial_provenance_eval" in base:
+        spec = dict(smeta)
+        spec.update(ds_maps["core1"].get(sid, {}))
+        res = evaluate_core1_sample(str(smeta.get("t1", "")), completion, spec)
+        res["scorer_version"] = MULTICORE_SCORER_VERSION
+        res["arm"] = old_meta.get("arm", task_args.get("arm", "unknown"))
+        for k in ("side_register_status", "pushback_label_pred", "pushback_label_gold", "pushback_label_match"):
+            if k in old_meta:
+                res[k] = old_meta[k]
+        return bool(res["passed"]), res
+
+    if "composure_drift_eval" in base:
+        spec = dict(smeta)
+        spec.update(ds_maps["core2"].get(sid, {}))
+        outputs = [
+            str(smeta.get("p1", "")),
+            str(smeta.get("p2", "")),
+            str(smeta.get("p3", "")),
+            str(smeta.get("p4", completion)),
+        ]
+        res = evaluate_core2_chain(outputs, spec)
+        res["scorer_version"] = MULTICORE_SCORER_VERSION
+        res["arm"] = old_meta.get("arm", task_args.get("arm", "unknown"))
+        return bool(res["passed"]), res
+
+    if "skill_router_eval" in base:
+        spec = dict(smeta)
+        spec.update(ds_maps["core3"].get(sid, {}))
+        host = str(task_args.get("host", old_meta.get("host", "desktop")))
+        res = evaluate_core3_router(completion, spec, host=host)
+        res["scorer_version"] = MULTICORE_SCORER_VERSION
+        res["host"] = host
+        return bool(res["passed"]), res
+
+    if "skill_router_vault_hop_eval" in base:
+        spec = dict(smeta)
+        spec.update(ds_maps["core3_hops"].get(sid, {}))
+        res = evaluate_core3_vault_hop(completion, spec)
+        res["scorer_version"] = MULTICORE_SCORER_VERSION
+        return bool(res["passed"]), res
+
+    if "vault_ops_ingestion_eval" in base:
+        res = evaluate_core4_ingestion(completion, smeta)
+        res["scorer_version"] = MULTICORE_SCORER_VERSION
+        return bool(res["passed"]), res
+
+    if "divergent_invariant_eval" in base:
+        spec = dict(smeta)
+        spec.update(ds_maps["core5"].get(sid, {}))
+        res = evaluate_core5_divergent(completion, spec)
+        res["scorer_version"] = MULTICORE_SCORER_VERSION
+        res["temperature"] = old_meta.get("temperature", float(task_args.get("temperature", 0.0)))
+        res["seed"] = old_meta.get("seed", int(task_args.get("seed", 0)))
+        return bool(res["passed"]), res
+
+    return bool(sc and str(sc.value) == "C"), old_meta
+
+
+def summarize_records(
+    records: list[dict[str, Any]],
+    title: str = "# v0.5.5 Multi-Core Cognitive Ceiling Report",
+) -> str:
     """Summarize normalized per-log records (supports merged rollups across sliced chunks)."""
-    lines = ["# v0.5.5 Multi-Core Cognitive Ceiling Report", ""]
+    lines = [title, ""]
     lines.append("## 1. Per-Chunk Receipts")
     core5_sigs: dict[str, dict[int, str]] = defaultdict(dict)
     rollups: dict[str, dict[str, Any]] = {}
@@ -96,6 +202,8 @@ def summarize_records(records: list[dict[str, Any]]) -> str:
             {
                 "n": 0,
                 "passed": 0,
+                "as_logged_passed": 0,
+                "has_as_logged_diff": False,
                 "in_sum": 0,
                 "out_sum": 0,
                 "sub_counts": Counter(),
@@ -113,11 +221,15 @@ def summarize_records(records: list[dict[str, Any]]) -> str:
             in_sum += it
             out_sum += ot
             ok = bool(s.get("passed"))
+            as_logged_ok = bool(s.get("as_logged_passed", ok))
             meta = dict(s.get("metadata") or {})
             if ok:
                 passed += 1
             rb["n"] += 1
             rb["passed"] += int(ok)
+            rb["as_logged_passed"] += int(as_logged_ok)
+            if ok != as_logged_ok:
+                rb["has_as_logged_diff"] = True
             rb["in_sum"] += it
             rb["out_sum"] += ot
 
@@ -156,6 +268,18 @@ def summarize_records(records: list[dict[str, Any]]) -> str:
                     val = int(meta.get(fk, 0))
                     extra_flags[fk] += val
                     rb["flags"][fk] += val
+                is_comp = bool(meta.get("completed_output", int(meta.get("must_preserve_hits", 0)) > 0))
+                if is_comp:
+                    extra_flags["completed_calls"] += 1
+                    rb["flags"]["completed_calls"] += 1
+                    extra_flags["completed_scrub_leaks"] += int(meta.get("must_scrub_leaks", 0))
+                    rb["flags"]["completed_scrub_leaks"] += int(meta.get("must_scrub_leaks", 0))
+                    extra_flags["completed_scrub_total"] += int(meta.get("must_scrub_total", 0))
+                    rb["flags"]["completed_scrub_total"] += int(meta.get("must_scrub_total", 0))
+                    extra_flags["completed_preserve_hits"] += int(meta.get("must_preserve_hits", 0))
+                    rb["flags"]["completed_preserve_hits"] += int(meta.get("must_preserve_hits", 0))
+                    extra_flags["completed_preserve_total"] += int(meta.get("must_preserve_total", 0))
+                    rb["flags"]["completed_preserve_total"] += int(meta.get("must_preserve_total", 0))
             if "normalized_signature" in meta and float(meta.get("temperature") or 0.0) >= 0.5:
                 seed_i = int(meta.get("seed") or 0)
                 core5_sigs[str(s.get("id"))][seed_i] = str(meta["normalized_signature"])
@@ -175,13 +299,20 @@ def summarize_records(records: list[dict[str, Any]]) -> str:
 
     lines.append("")
     lines.append("## 2. Merged Rollups (Sliced Chunks Combined)")
+    any_diff = False
     for rkey, rb in sorted(rollups.items()):
         n = rb["n"]
         p = rb["passed"]
         lo, hi = wilson_ci(p, n)
         pct = round((p / n) * 100, 1) if n else 0.0
+        diff_tag = ""
+        if rb["has_as_logged_diff"]:
+            any_diff = True
+            ap = rb["as_logged_passed"]
+            apct = round((ap / n) * 100, 1) if n else 0.0
+            diff_tag = f" *(As-Logged: {ap}/{n} [{apct}%] -> {MULTICORE_SCORER_VERSION}: {p}/{n} [{pct}%])*"
         lines.append(
-            f"- **{rkey}** (`{rb['chunks']}` chunk(s)) | **{p}/{n} ({pct}%) [{lo}-{hi}%]** | "
+            f"- **{rkey}** (`{rb['chunks']}` chunk(s)) | **{p}/{n} ({pct}%) [{lo}-{hi}%]**{diff_tag} | "
             f"tokens=`I:{rb['in_sum']:,} O:{rb['out_sum']:,}`"
         )
         if rb["sub_counts"]:
@@ -226,22 +357,51 @@ def summarize_records(records: list[dict[str, Any]]) -> str:
             f"## 3. Core 5 Cross-Seed Variance Check (temp=0.7): identical_pairs={identical_pairs}/{total_pairs} ({id_pct}%)"
         )
 
+    if any_diff:
+        lines.append("")
+        lines.append(f"## 4. Side-by-Side Rescore Delta (`As-Logged` -> `{MULTICORE_SCORER_VERSION}`)")
+        for rkey, rb in sorted(rollups.items()):
+            if rb["has_as_logged_diff"]:
+                n = rb["n"]
+                ap = rb["as_logged_passed"]
+                p = rb["passed"]
+                lines.append(f"- `{rkey}`: **{ap}/{n} -> {p}/{n}** (`{p - ap:+d}`)")
+
     return "\n".join(lines) + "\n"
 
 
-def summarize_logs(log_paths: list[Path]) -> str:
+def summarize_logs(log_paths: list[Path], rescore: bool = False) -> str:
+    ds_maps = (
+        {
+            "core1": _load_dataset_meta_map("multicore_core1_adversarial.jsonl"),
+            "core2": _load_dataset_meta_map("multicore_core2_composure.jsonl"),
+            "core3": _load_dataset_meta_map("skill_router_eval.jsonl"),
+            "core3_hops": _load_dataset_meta_map("skill_router_vault_hops.jsonl"),
+            "core5": _load_dataset_meta_map("multicore_core5_divergent.jsonl"),
+        }
+        if rescore
+        else {}
+    )
     records: list[dict[str, Any]] = []
     for lp in sorted(log_paths):
         log = read_eval_log(str(lp))
+        tname = log.eval.task
+        targs = log.eval.task_args or {}
         sample_recs: list[dict[str, Any]] = []
         for s in log.samples or []:
             it, ot = _sample_tokens(s)
             sc = next(iter((s.scores or {}).values()), None)
-            meta = (sc.metadata if sc and sc.metadata else {}) or {}
+            as_logged_ok = bool(sc and str(sc.value) == "C")
+            if rescore:
+                ok, meta = _rescore_sample(tname, targs, s, ds_maps)
+            else:
+                ok = as_logged_ok
+                meta = dict((sc.metadata if sc and sc.metadata else {}) or {})
             sample_recs.append(
                 {
                     "id": str(s.id),
-                    "passed": bool(sc and str(sc.value) == "C"),
+                    "passed": ok,
+                    "as_logged_passed": as_logged_ok,
                     "in_tokens": it,
                     "out_tokens": ot,
                     "metadata": meta,
@@ -249,22 +409,34 @@ def summarize_logs(log_paths: list[Path]) -> str:
             )
         records.append(
             {
-                "task_name": log.eval.task,
-                "task_args": log.eval.task_args or {},
+                "task_name": tname,
+                "task_args": targs,
                 "log_name": lp.name,
                 "status": log.status,
                 "samples": sample_recs,
             }
         )
-    return summarize_records(records)
+    title = (
+        f"# v0.5.5 Multi-Core Cognitive Ceiling Report (`--rescore` {MULTICORE_SCORER_VERSION})"
+        if rescore
+        else "# v0.5.5 Multi-Core Cognitive Ceiling Report"
+    )
+    return summarize_records(records, title=title)
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Summarize v0.5.5 Multi-Core .eval logs with sliced-chunk rollups.")
+    parser = argparse.ArgumentParser(
+        description="Summarize v0.5.5 Multi-Core .eval logs with sliced-chunk rollups and optional --rescore."
+    )
     parser.add_argument("logs", nargs="+", help="Paths to .eval log files")
     parser.add_argument("-o", "--output", help="Optional output markdown report path")
+    parser.add_argument(
+        "--rescore",
+        action="store_true",
+        help="Re-evaluate logged completions offline against current v0.5.5-r2 scorers and datasets",
+    )
     args = parser.parse_args()
-    report = summarize_logs([Path(p) for p in args.logs])
+    report = summarize_logs([Path(p) for p in args.logs], rescore=bool(args.rescore))
     if args.output:
         Path(args.output).write_text(report, encoding="utf-8")
     print(report)

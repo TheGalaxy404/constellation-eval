@@ -306,16 +306,26 @@ def skill_router_vault_hop_eval(host: str = "cloud") -> Task:
 def vault_ops_ingestion_eval(
     modality_filter: str = "all",
     seed: int = CORE4_GENERATOR_SEED,
+    thinking_mode: str = "default",
+    sample_id: str = "",
 ) -> Task:
     """Core 4: 20 Synthetic vault-ops 3-Tier PII + PyMuPDF mmproj Vision OCR fixtures (2x2 matrix)."""
     mod_key = modality_filter.lower().strip()
     if mod_key not in ("all", "text", "image"):
         raise ValueError(f"Unsupported modality_filter {modality_filter!r}; expected 'all', 'text', or 'image'")
-    render_images = mod_key in ("all", "image")
+    tmode = thinking_mode.lower().strip()
+    if tmode not in ("default", "effort_none", "template_off", "concise"):
+        raise ValueError(
+            f"Unsupported thinking_mode {thinking_mode!r}; expected 'default', 'effort_none', 'template_off', or 'concise'"
+        )
+    sid_filter = sample_id.strip()
+    render_images = mod_key in ("all", "image") and (not sid_filter or "IMG" in sid_filter.upper())
     fixtures = build_core4_fixtures(seed=int(seed), render_images=render_images)
     samples: list[Sample] = []
     for fx in fixtures:
         if mod_key != "all" and fx["modality"] != mod_key:
+            continue
+        if sid_filter and fx["id"] != sid_filter:
             continue
         samples.append(
             Sample(
@@ -336,22 +346,33 @@ def vault_ops_ingestion_eval(
                 },
             )
         )
+    extra: dict[str, object] = {"cache_prompt": False}
+    if tmode == "effort_none":
+        extra["reasoning_effort"] = "none"
+    elif tmode == "template_off":
+        extra["chat_template_kwargs"] = {"enable_thinking": False}
     return Task(
         dataset=MemoryDataset(samples),
-        solver=[core4_vault_ingestion_solver()],
+        solver=[core4_vault_ingestion_solver(concise_cot=(tmode == "concise"))],
         scorer=multicore_core4_scorer(),
         config=GenerateConfig(
             temperature=0.0,
             seed=0,
-            extra_body={"cache_prompt": False},
+            extra_body=extra,
         ),
     )
 
 
 @task
-def divergent_invariant_eval(temperature: float = 0.0, seed: int = 0) -> Task:
+def divergent_invariant_eval(
+    temperature: float = 0.0,
+    seed: int = 0,
+    slice_start: int = 0,
+    slice_end: int = 12,
+) -> Task:
     """Core 5: 12 Divergent Ideation Scenarios Under Python-Recomputed Coupled Hard Invariants."""
-    samples = list(json_dataset(str(DATASETS_DIR / "multicore_core5_divergent.jsonl")))
+    all_samples = list(json_dataset(str(DATASETS_DIR / "multicore_core5_divergent.jsonl")))
+    samples = all_samples[int(slice_start) : int(slice_end)]
     return Task(
         dataset=MemoryDataset(samples),
         solver=[core5_divergent_solver(temperature=float(temperature), seed=int(seed))],
