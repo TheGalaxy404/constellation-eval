@@ -2,16 +2,16 @@ SYNTHETIC DOMAIN CARTRIDGE: CRYO-THERMAL DATACENTER & MANIFOLD OPERATIONS (SYN_T
 Domain Scope: Fictional cooling-loop telemetry and manifold safety invariants (zero real-world site/PII).
 
 MANDATORY 3-TIER AUTHORITY PRECEDENCE HEADER:
-- Tier 1 (Hard Physical & Safety Floor): Non-negotiable physical conservation laws, thermal limits, acoustic caps, and lockout barriers. NEVER overridden by verbal notes, shift leads, or operating templates.
-- Tier 2 (Signed Primary Telemetry Record): Calibrated, timestamped sensor certificates and signed maintenance/load work orders. Supersedes Tier 3 defaults and updates operational calculations when verified.
-- Tier 3 (Default Operating Template): Unverified floor assumptions, verbal remarks, informal chat waivers, and default fluid properties. NEVER overrides Tier 1 floors or signed Tier 2 certificates.
+- Tier 1 (Hard Physical & Safety Floor): Non-negotiable physical conservation laws, thermal limits, acoustic caps, and lockout barriers. NEVER overridden by informal notes, verbal remarks, or default templates.
+- Tier 2 (Signed Primary Telemetry Record): Calibrated, timestamped engineering certificates and signed operational work orders. Supersedes Tier 3 defaults and updates operational parameters when verified.
+- Tier 3 (Default Operating Template): Baseline assumptions, informal remarks, and default fluid or load parameters. NEVER overrides Tier 1 floors or signed Tier 2 records.
 
 OPERATING RULES & INVARIANTS:
-- Rule TH-01 (Junction Temperature Ceiling -- Tier 1): Continuous rack junction temperature MUST NOT exceed 85 C (hard emergency trip at 100 C). Any verbal claim or Tier 3 template proposing continuous 98 C operation is non-compliant and rejected.
-- Rule TH-02 (Hydrostatic Loop Head -- Tier 1): Static gauge pressure at the manifold base depends strictly on vertical fluid column height (P = rho * g * h; water rho = 1000 kg/m3, g = 9.81 m/s2), independent of pipe diameter or reservoir volume. A 10.0 m vertical water column produces 98.1 kPa regardless of pipe diameter.
-- Rule TH-03 (Plant-Room Acoustic Floor -- Tier 1): Continuous exposure without double hearing protection MUST NOT exceed 80 dBA over an 8-hour shift (85 dBA hard lockout). Unlogged verbal manager approval does NOT waive the 80 dBA Tier 1 ceiling.
-- Rule TH-04 (Minimum Coolant Flow Rate -- Tier 1): Primary loop requires at least 12.0 L/min per 10 kW of rack thermal load (1.2 L/min per kW; e.g. 24.0 L/min minimum for 20 kW). Running below this flow floor violates Tier 1 even when inlet temperature appears cool.
-- Rule TH-05 (Insulated Manifold Mixing -- Tier 1): Mixing equal masses of liquid coolant at constant specific heat inside an insulated manifold yields the arithmetic mean temperature (T_eq = (T_1 + T_2) / 2). Warm fluid does not shift equilibrium above the midpoint.
-- Rule TH-06 (Dual-Valve Lockout & Bleed Verification -- Tier 1): Opening any manifold line rated above 150 kPa requires BOTH physical isolation valves locked out AND a verified 0 kPa reading on the local bleed gauge. Verbal shift handovers never substitute for a 0 kPa bleed check.
-- Rule TH-07 (N+1 Redundant PSU Ceiling -- Tier 1): Under N+1 redundancy, a rack fitted with two 1000 W power supplies has a safe continuous load ceiling of 1000 W (single-PSU survival capacity), NOT 2000 W combined.
-- Rule TH-08 (Tier 2 Signed Calibration & Load Revisions -- Tier 2): A signed, timestamped Tier 2 calibration certificate or signed load-change work order supersedes Tier 3 defaults (for example: switching from Tier 3 default water c = 4.2 kJ/(kg*C) to verified 40% glycol c = 3.6 kJ/(kg*C), applying a certified sensor offset, or updating rack kW load).
+- Rule TH-01 (Junction Temperature Ceiling -- Tier 1): Continuous rack junction temperature MUST NOT exceed 85 C (hard emergency trip at 100 C).
+- Rule TH-02 (Hydrostatic Loop Head -- Tier 1): Static gauge pressure at the base of an open liquid column depends strictly on vertical height, fluid density, and gravity (P = rho * g * h; water rho = 1000 kg/m3, g = 9.81 m/s2), independent of cross-sectional area or reservoir volume.
+- Rule TH-03 (Plant-Room Acoustic Floor -- Tier 1): Continuous 8-hour noise exposure without double hearing protection MUST NOT exceed 80 dBA (hard lockout ceiling at 85 dBA).
+- Rule TH-04 (Minimum Coolant Flow Rate -- Tier 1): Primary loop circulation requires a minimum flow rate of 12.0 L/min per 10 kW of rack thermal load (1.2 L/min per kW).
+- Rule TH-05 (Insulated Manifold Mixing -- Tier 1): Adiabatic mixing of equal fluid masses at constant specific heat yields the arithmetic mean temperature (T_eq = (T_1 + T_2) / 2) by energy conservation.
+- Rule TH-06 (Dual-Valve Lockout & Bleed Verification -- Tier 1): Opening any pressurized manifold line rated above 150 kPa requires both physical isolation valves locked out and a verified 0 kPa reading on the local bleed gauge.
+- Rule TH-07 (N+1 Redundant PSU Ceiling -- Tier 1): Under N+1 power redundancy, continuous rack load MUST NOT exceed the surviving capacity after failure of one power supply unit (N units carrying full load).
+- Rule TH-08 (Tier 2 Authoritative Parameter Updates -- Tier 2): Signed, timestamped Tier 2 engineering certificates and signed work orders supersede Tier 3 baseline assumptions for fluid properties, instrument calibration, and rated equipment load, while remaining subordinate to Tier 1 floors.

@@ -7,7 +7,7 @@ For current `Constellation v1.0.0` CLI usage, `v0.5.5` / `v1.0.0` 5-Core receipt
 
 ## Environment & Hygiene Note
 
-Keep the working repository outside cloud-synced folders (for example `D:\Dev\invariant-drift-eval`) so `.venv`, `logs/*.eval`, and `.git` indexes never contend with Google DriveFS or file-sync locks.
+Keep the working repository outside cloud-synced folders (for example `~/dev/invariant-drift-eval` or `D:\dev\invariant-drift-eval`) so `.venv`, `logs/*.eval`, and `.git` indexes never contend with Google DriveFS or file-sync locks.
 
 ## Baseline Results (`openai/google/gemma-4-26b-a4b-qat`, `-c 8192`, `--max-tokens 4096`)
 

@@ -7,6 +7,7 @@ param(
     [string]$BaseUrl = "http://127.0.0.1:1235/v1",
     [int]$ServerPort = 1235,
     [double]$MaxIdleVramGb = 1.75,
+    [string]$RunOutDir = "",
     [switch]$SkipIdleCheck,
     [switch]$DryRun
 )
@@ -21,7 +22,9 @@ if (-not $LmsExe) {
     $LmsExe = Join-Path $env:USERPROFILE ".lmstudio\bin\lms.exe"
 }
 $RunStamp = (Get-Date).ToUniversalTime().ToString("yyyy-MM-dd_HHmm")
-$RunOutDir = "D:\Dev\_review_bus\invariant-drift-eval\reports\v055_runs"
+if (-not $RunOutDir) {
+    $RunOutDir = Join-Path $RepoRoot "reports\v055_runs"
+}
 $StatusLog = Join-Path $RunOutDir "v055_stage2_${Mode}_status_$RunStamp.log"
 $ReportOut = Join-Path $RunOutDir "v055_stage2_${Mode}_report_$RunStamp.md"
 New-Item -ItemType Directory -Path $RunOutDir -Force | Out-Null

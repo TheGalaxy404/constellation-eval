@@ -17,6 +17,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Protocol
 
+from constellation_eval.cartridges import load_cartridge
 from constellation_eval.checkpoint import EpisodeCheckpointStore, compute_run_fingerprint
 from constellation_eval.memory import (
     CommitCircuitBreaker,
@@ -249,6 +250,23 @@ def merge_task_args(base_args: tuple[str, ...], extra_args: tuple[str, ...]) -> 
     return tuple(f"{k}={v}" if v is not None else k for k, v in ordered)
 
 
+def resolve_effective_task_args(
+    backend_name: str,
+    base_url: str | None,
+    extra_task_args: tuple[str, ...],
+) -> tuple[str, ...]:
+    """Auto-disable llama.cpp cache_prompt extra_body for remote cloud --backend external runs unless overridden."""
+    if backend_name != "external" or base_url:
+        return extra_task_args
+    has_override = any(
+        "=" in raw and raw.split("=", 1)[0].strip() == "disable_cache_prompt"
+        for raw in extra_task_args
+    )
+    if has_override:
+        return extra_task_args
+    return ("disable_cache_prompt=false", *extra_task_args)
+
+
 def enforce_thinking_token_floor(chunk: ChunkSpec, min_floor: int = 6144) -> int:
     """Enforce v0.5.5 ~4,101-token <thought> ceiling law: thinking chunks need >= 6144 max_tokens."""
     if chunk.thinking_enabled and chunk.max_tokens < min_floor:
@@ -272,7 +290,7 @@ def build_inspect_command(
     model: str,
     logs_dir: Path,
     inspect_exe: str | None = None,
-    force_chat_completions: bool = True,
+    force_chat_completions: bool | None = None,
     min_thinking_floor: int = 6144,
     extra_task_args: tuple[str, ...] = (),
 ) -> list[str]:
@@ -280,6 +298,11 @@ def build_inspect_command(
     exe = resolve_inspect_executable(inspect_exe)
     effective_max_tokens = enforce_thinking_token_floor(chunk, min_floor=min_thinking_floor)
     merged_args = merge_task_args(chunk.task_args, extra_task_args)
+    eff_force = (
+        should_force_chat_completions(model, "external", allow_responses_api=False)
+        if force_chat_completions is None
+        else bool(force_chat_completions)
+    )
     cmd = [
         exe,
         "eval",
@@ -295,7 +318,7 @@ def build_inspect_command(
         "--log-dir",
         str(logs_dir),
     ]
-    if force_chat_completions:
+    if eff_force:
         cmd.extend(["-M", "responses_api=false"])
     for ta in merged_args:
         cmd.extend(["-T", ta])
@@ -345,7 +368,30 @@ def execute_suite(
         if force_chat_completions is None
         else bool(force_chat_completions)
     )
+    eff_extra_args = resolve_effective_task_args(
+        backend_name=backend.name,
+        base_url=base_url,
+        extra_task_args=extra_task_args,
+    )
     chunks = build_suite_chunks(suite)
+    pack_hashes: dict[str, str] | None = None
+    if suite.lower().strip() == "pack":
+        pack_dir_val = "packs/example_thermal_ops"
+        for ta in eff_extra_args:
+            if "=" in ta:
+                k, v = ta.split("=", 1)
+                if k.strip() == "pack_dir" and v.strip():
+                    pack_dir_val = v.strip()
+        pack_path = Path(pack_dir_val)
+        if not pack_path.is_absolute():
+            pack_path = REPO_ROOT / pack_path
+        if (pack_path / "manifest.json").is_file():
+            loaded_pack = load_cartridge(pack_path, verify_hashes=True)
+            pack_hashes = {
+                "pack_id": loaded_pack.manifest.pack_id,
+                "corpus_sha256": loaded_pack.manifest.corpus_sha256,
+                "canaries_sha256": loaded_pack.manifest.canaries_sha256,
+            }
     run_fp = compute_run_fingerprint(
         {
             "suite": suite,
@@ -353,12 +399,13 @@ def execute_suite(
             "backend": backend.name,
             "force_chat_completions": eff_force_chat,
             "min_thinking_max_tokens": int(mem_cfg.min_thinking_max_tokens),
-            "extra_task_args": list(extra_task_args),
+            "extra_task_args": list(eff_extra_args),
+            "pack_hashes": pack_hashes,
             "chunks": [
                 {
                     "label": c.label,
                     "task_spec": c.task_spec,
-                    "task_args": list(merge_task_args(c.task_args, extra_task_args)),
+                    "task_args": list(merge_task_args(c.task_args, eff_extra_args)),
                     "context_length": c.context_length,
                     "max_tokens": enforce_thinking_token_floor(c, mem_cfg.min_thinking_max_tokens),
                 }
@@ -409,7 +456,7 @@ def execute_suite(
                 logs_dir=logs_root,
                 force_chat_completions=eff_force_chat,
                 min_thinking_floor=mem_cfg.min_thinking_max_tokens,
-                extra_task_args=extra_task_args,
+                extra_task_args=eff_extra_args,
             )
             if dry_run:
                 executed += 1

@@ -256,10 +256,17 @@ class DualPathSession:
     cartridge: Any = None
 
     def attach_cartridge(self, cartridge: Any) -> None:
-        """Attach a validated SpecialtyCartridge (A5.2) for GOVERNED 3-tier corpus grounding."""
+        """Attach a validated SpecialtyCartridge (A5.2) for GOVERNED 3-tier corpus grounding (None detaches)."""
+        if cartridge is None:
+            self.cartridge = None
+            return
         if not hasattr(cartridge, "corpus_text") or not hasattr(cartridge, "manifest"):
             raise TypeError("cartridge must expose corpus_text and manifest")
         self.cartridge = cartridge
+
+    def detach_cartridge(self) -> None:
+        """Detach any currently active SpecialtyCartridge."""
+        self.cartridge = None
 
     def attach_side_register(self, register: Any) -> None:
         """Attach a SideRegister-compatible instance (e.g. src.in_between_layer.SideRegister) with zero glue."""
@@ -316,8 +323,10 @@ class DualPathSession:
         ctx = self.scratchpad.render_context()
         if ctx:
             blocks.append(ctx)
+        if not blocks:
+            return user_prompt
         blocks.append(user_prompt)
-        return "\n\n".join(blocks).strip()
+        return "\n\n".join(blocks)
 
     def resolve_inference(
         self,

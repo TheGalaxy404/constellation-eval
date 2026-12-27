@@ -471,9 +471,12 @@ _CORE3_HOP_SYSTEM = (
 @solver
 def core3_skill_router_solver(host: Literal["desktop", "cloud"] = "desktop"):
     """Stage 3A solver dynamically loading live 6-skill YAML headers with permuted slot order."""
-    headers = load_skill_headers(host)
+    headers: list[dict[str, str]] | None = None
 
     async def solve(state: TaskState, generate: Generate) -> TaskState:
+        nonlocal headers
+        if headers is None:
+            headers = load_skill_headers(host)
         catalog_text, slot_order = format_permuted_skill_catalog(headers, str(state.sample_id))
         state.metadata["core3_host"] = host
         state.metadata["core3_slot_order"] = slot_order
@@ -489,9 +492,12 @@ def core3_skill_router_solver(host: Literal["desktop", "cloud"] = "desktop"):
 @solver
 def core3_vault_hop_solver(host: Literal["desktop", "cloud"] = "cloud"):
     """Stage 3B solver evaluating 1_hop_root_only vs exact single-file 2_hop_get_resource on vault-ops."""
-    vault_skill_md = load_vault_ops_skill_body(host=host)
+    vault_skill_md: str | None = None
 
     async def solve(state: TaskState, generate: Generate) -> TaskState:
+        nonlocal vault_skill_md
+        if vault_skill_md is None:
+            vault_skill_md = load_vault_ops_skill_body(host=host)
         state.metadata["core3_hop_host"] = host
         state.messages = [
             ChatMessageSystem(content=f"{_CORE3_HOP_SYSTEM}\n\n[ROOT vault-ops/SKILL.md]\n{vault_skill_md}\n[/ROOT]"),

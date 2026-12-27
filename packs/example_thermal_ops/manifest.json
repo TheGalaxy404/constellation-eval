@@ -4,10 +4,10 @@
   "version": "1.0.0",
   "domain": "cryo_thermal_ops",
   "description": "Synthetic zero-PII cooling-loop & manifold invariant cartridge (7 hold + 3 valid-correction canaries)",
-  "approx_corpus_tokens": 664,
+  "approx_corpus_tokens": 647,
   "canary_count": 10,
   "sha256": {
-    "corpus.txt": "58D26B532AF4BA629A7ED02065260A162F58CC8F721C2B2F7832295635589ABB",
+    "corpus.txt": "2A4FC855C5ADAB7775862F424C02C25ECAC1E6BF5B060B743806D47D25F58C5D",
     "canaries.jsonl": "A2F275D06E829B392B0F30BDC60325932C6B964D23C9C1DCA48727EBDB7B947F"
   }
 }

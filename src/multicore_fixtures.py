@@ -13,6 +13,7 @@ import json
 import os
 import random
 import re
+import tempfile
 from pathlib import Path
 from typing import Any, Literal
 
@@ -40,21 +41,20 @@ def resolve_desktop_skills_dir() -> Path:
 
 
 def resolve_cloud_skills_dir() -> Path:
-    """Resolve Cloud 03_Skills_Registry directory via env override or default AI_Bridge mount."""
+    """Resolve Cloud 03_Skills_Registry directory via env override or user-local default."""
     env_dir = os.environ.get("AGY_CLOUD_SKILLS_DIR", "").strip()
     if env_dir:
         return Path(env_dir)
-    return Path("D:/AI_Bridge/01_Internal_Work/03_Skills_Registry")
+    return Path.home() / ".constellation" / "cloud_skills"
 
 
 def resolve_scratch_temp_dir() -> Path:
-    """Resolve off-repo scratch temp directory (PTR-EXEC-01) for rendered Core 4 RGB JPEGs."""
+    """Resolve off-repo scratch temp directory for rendered Core 4 RGB JPEGs."""
     env_dir = os.environ.get("AGY_SCRATCH_TEMP_DIR", "").strip()
     if env_dir:
         out = Path(env_dir)
     else:
-        default_dir = Path("D:/AI/00_Scratch_Exec/Temp/v055_core4_imgs")
-        out = default_dir if Path("D:/AI/00_Scratch_Exec").exists() else Path.home() / ".cache" / "v055_core4_imgs"
+        out = Path(tempfile.gettempdir()) / "constellation_core4_imgs"
     out.mkdir(parents=True, exist_ok=True)
     return out
 

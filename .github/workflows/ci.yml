@@ -1,0 +1,45 @@
+name: Offline CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  offline-verify:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12"]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+
+      - name: Install package with PDF extra
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[pdf]"
+
+      - name: Verify zero-inspect_ai runtime isolation
+        run: |
+          python -B -c "import sys, constellation_eval as ce; p = ce.load_cartridge('packs/example_thermal_ops'); assert p.manifest.pack_id == 'example_thermal_ops'; bad = [m for m in sys.modules if m == 'inspect_ai' or m.startswith('inspect_ai.')]; assert not bad, bad; print('ISOLATION_OK', ce.__version__)"
+
+      - name: Run offline suite, pack, ASCII, and OPSEC validator
+        run: python -B scripts/validate_suite.py
+
+      - name: Run offline unit tests
+        run: python -B -m unittest discover -s tests -v
+
+      - name: Verify CLI external cloud dry-run paths
+        run: |
+          python -B -m constellation_eval run --suite core0 --backend external --model google/gemini-2.5-pro --dry-run
+          python -B -m constellation_eval run --suite pack --backend external --model openai/gpt-4.1 -T pack_dir=packs/example_thermal_ops --dry-run

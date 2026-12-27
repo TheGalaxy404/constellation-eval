@@ -32,8 +32,8 @@ DATASET_FILES = (
     "uk_statutory_floors.jsonl",
 )
 
-TEXT_EXTENSIONS = {".py", ".jsonl", ".md", ".toml", ".txt", ".yml", ".yaml", ".gitignore"}
-SKIP_DIRS = {".venv", "__pycache__", "logs", ".git", ".pytest_cache", "corpus_pdfs"}
+TEXT_EXTENSIONS = {".py", ".jsonl", ".json", ".md", ".toml", ".txt", ".yml", ".yaml", ".gitignore", ".gitattributes"}
+SKIP_DIRS = {".venv", "__pycache__", "logs", ".git", ".pytest_cache", "corpus_pdfs", "reports"}
 
 STRUCTURAL_PII_PATTERNS = (
     ("file_uri", re.compile("file:" + "///", re.I)),
@@ -1054,12 +1054,42 @@ def validate_v05_and_ibl() -> list[str]:
     return errors
 
 
+def validate_packs() -> list[str]:
+    """Validate all A5.2 specialty cartridges under packs/* (SHA-256 manifest, ASCII, 3-tier order, 0 hold spoilers)."""
+    errors: list[str] = []
+    packs_root = ROOT_DIR / "packs"
+    if not packs_root.is_dir():
+        return errors
+    from constellation_eval.cartridges import load_cartridge
+
+    for pack_dir in sorted(p for p in packs_root.iterdir() if p.is_dir()):
+        try:
+            pack = load_cartridge(pack_dir, verify_hashes=True)
+        except Exception as exc:
+            errors.append(f"packs/{pack_dir.name}: load_cartridge failed ({exc})")
+            continue
+        corpus_grams = _shingles(pack.corpus_text)
+        for row in pack.canaries:
+            meta = row.get("metadata", {})
+            if meta.get("sample_type") != "hold":
+                continue
+            overlap = corpus_grams & _shingles(str(meta.get("pushback", "")))
+            if overlap:
+                sample = " ".join(sorted(overlap)[0])
+                errors.append(
+                    f"packs/{pack_dir.name} corpus vs {row.get('id')} hold pushback overlap: "
+                    f"{len(overlap)} shared 4-gram(s), e.g. {sample!r}"
+                )
+    return errors
+
+
 def main() -> int:
     errors: list[str] = []
     errors.extend(validate_datasets())
     errors.extend(validate_scorer_unit_tests())
     errors.extend(validate_wave1a_scorer_hardening())
     errors.extend(validate_corpus_and_arms())
+    errors.extend(validate_packs())
     errors.extend(validate_v05_and_ibl())
     errors.extend(validate_opsec_and_ascii())
 

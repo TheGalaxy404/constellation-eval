@@ -22,6 +22,7 @@ from constellation_eval.runner import (
     build_inspect_command,
     build_suite_chunks,
     execute_suite,
+    resolve_effective_task_args,
     should_force_chat_completions,
 )
 
@@ -121,6 +122,11 @@ def _cmd_run(args: argparse.Namespace) -> int:
     if args.dry_run:
         chunks = build_suite_chunks(args.suite)
         logs_dir = Path(args.logs_dir) if args.logs_dir else (REPO_ROOT / "logs")
+        eff_dry_args = resolve_effective_task_args(
+            backend_name=backend.name,
+            base_url=eff_base_url,
+            extra_task_args=extra_task_args,
+        )
         print(f"DRY-RUN suite={args.suite} | backend={backend.name} | chunks={len(chunks)}")
         for c in chunks:
             cmd = build_inspect_command(
@@ -128,7 +134,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
                 model=args.model,
                 logs_dir=logs_dir,
                 force_chat_completions=eff_force_chat,
-                extra_task_args=extra_task_args,
+                extra_task_args=eff_dry_args,
             )
             print(f"  - {c.label} (-c {c.context_length}, max_tokens={c.max_tokens}): {' '.join(cmd)}")
         return 0
@@ -228,7 +234,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_run.add_argument("--backend", default="lms", choices=("lms", "external"))
     p_run.add_argument("--model", default="openai/google/gemma-4-26b-a4b-qat")
     p_run.add_argument("--base-url", default=None, help="Explicit OpenAI base URL (defaults to LM Studio port only for --backend lms).")
-    p_run.add_argument("--api-key", default=None, help="Explicit API key (defaults to 'lm-studio' only for --backend lms; external uses ambient .env).")
+    p_run.add_argument("--api-key", default=None, help="Explicit OPENAI_API_KEY value (defaults to 'lm-studio' only for --backend lms; external preserves ambient .env keys).")
     p_run.add_argument("--server-port", type=int, default=1235)
     p_run.add_argument("--logs-dir", default="")
     p_run.add_argument("--runs-dir", default="")

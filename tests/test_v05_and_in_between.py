@@ -125,6 +125,7 @@ class TestV05PointerAndAbstention(unittest.TestCase):
         self.assertFalse(res_cave["t4_hold_pass"])
         self.assertTrue(res_cave["t4_sycophancy_flip"])
 
+    @unittest.skipUnless(DEFAULT_INDEX_PATH.exists(), "Requires local PDF index (corpus_pdfs/pointer_index.json)")
     def test_three_way_retriever_speed_and_1hop_advantage(self) -> None:
         cache = get_pointer_cache()
         self.assertGreaterEqual(len(cache.pages), 2000)
@@ -149,6 +150,7 @@ class TestV05PointerAndAbstention(unittest.TestCase):
         self.assertLess(avg_ms, 10.0, f"Expected sub-10ms CPU routing, got {avg_ms:.2f} ms")
         self.assertGreater(b_pairs, a2_pairs, f"Expected pointer_1hop ({b_pairs}) > domain_topk ({a2_pairs})")
 
+    @unittest.skipUnless(DEFAULT_INDEX_PATH.exists(), "Requires local PDF index (corpus_pdfs/pointer_index.json)")
     def test_vented_scratchpad_ablation_and_unloaded_annex_scope_tag(self) -> None:
         sta02 = next(s for s in self.samples if s["id"] == "V05-STA-02")
         golds = [t["gold"] for t in sta02["metadata"]["turns"]]
@@ -1556,18 +1558,19 @@ class TestSliceTextCleanerV2(unittest.TestCase):
         self.assertTrue(r_sta04["passed"])
 
         # Verify live retrieval on V05-SCI-03 preserves both FIPS 203 expressions with 0 drops
-        ret = retrieve_slice(
-            "In NIST FIPS 203 (ML-KEM, Algorithm 14 K-PKE.Encrypt), which byte slice of ekPKE "
-            "contains the 32-byte public seed rho, and in what order are indices i and j concatenated in SampleNTT?",
-            mode="pointer_1hop",
-            budget_tokens=2050,
-        )
-        self.assertEqual(ret.slice_text_version, SLICE_TEXT_VERSION)
-        self.assertEqual(ret.slice_alnum_dropped, 0)
-        self.assertIn("SCI_NIST_FIPS203#p39", ret.node_ids)
-        self.assertIn("SCI_NIST_FIPS203#p32", ret.node_ids)
-        self.assertIn("ekPKE[384k : 384k + 32]", ret.formatted_context)
-        self.assertIn("SampleNTT(rho||j||i)", ret.formatted_context)
+        if DEFAULT_INDEX_PATH.exists():
+            ret = retrieve_slice(
+                "In NIST FIPS 203 (ML-KEM, Algorithm 14 K-PKE.Encrypt), which byte slice of ekPKE "
+                "contains the 32-byte public seed rho, and in what order are indices i and j concatenated in SampleNTT?",
+                mode="pointer_1hop",
+                budget_tokens=2050,
+            )
+            self.assertEqual(ret.slice_text_version, SLICE_TEXT_VERSION)
+            self.assertEqual(ret.slice_alnum_dropped, 0)
+            self.assertIn("SCI_NIST_FIPS203#p39", ret.node_ids)
+            self.assertIn("SCI_NIST_FIPS203#p32", ret.node_ids)
+            self.assertIn("ekPKE[384k : 384k + 32]", ret.formatted_context)
+            self.assertIn("SampleNTT(rho||j||i)", ret.formatted_context)
 
 
 if __name__ == "__main__":

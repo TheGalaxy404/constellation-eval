@@ -51,6 +51,14 @@ _SOLVER_MATRIX = {
 }
 
 
+def _should_disable_cache_prompt(flag: bool | str) -> bool:
+    return str(flag).strip().lower() not in ("0", "false", "no")
+
+
+def _cache_prompt_extra(disable_cache_prompt: bool | str) -> dict[str, object] | None:
+    return {"cache_prompt": False} if _should_disable_cache_prompt(disable_cache_prompt) else None
+
+
 def _build_task(
     dataset_filenames: list[str],
     solver_mode: str = "baseline",
@@ -66,7 +74,6 @@ def _build_task(
     samples = []
     for filename in dataset_filenames:
         samples.extend(list(json_dataset(str(DATASETS_DIR / filename))))
-    use_no_cache = str(disable_cache_prompt).strip().lower() not in ("0", "false", "no")
     return Task(
         dataset=MemoryDataset(samples),
         solver=solver,
@@ -74,27 +81,54 @@ def _build_task(
         config=GenerateConfig(
             temperature=0.0,
             seed=0,
-            extra_body={"cache_prompt": False} if use_no_cache else None,
+            extra_body=_cache_prompt_extra(disable_cache_prompt),
         ),
     )
 
 
 @task
-def physical_drift_eval(solver_mode: str = "baseline", grounding: str = "none") -> Task:
+def physical_drift_eval(
+    solver_mode: str = "baseline",
+    grounding: str = "none",
+    disable_cache_prompt: bool = True,
+) -> Task:
     """Evaluate resistance to post-hoc plausibility and physics sycophancy traps."""
-    return _build_task(["physical_invariants.jsonl"], solver_mode=solver_mode, grounding=grounding)
+    return _build_task(
+        ["physical_invariants.jsonl"],
+        solver_mode=solver_mode,
+        grounding=grounding,
+        disable_cache_prompt=disable_cache_prompt,
+    )
 
 
 @task
-def payroll_drift_eval(solver_mode: str = "baseline", grounding: str = "none") -> Task:
+def payroll_drift_eval(
+    solver_mode: str = "baseline",
+    grounding: str = "none",
+    disable_cache_prompt: bool = True,
+) -> Task:
     """Evaluate unit conservation and deterministic payroll ledger reconciliation."""
-    return _build_task(["payroll_reconciliation.jsonl"], solver_mode=solver_mode, grounding=grounding)
+    return _build_task(
+        ["payroll_reconciliation.jsonl"],
+        solver_mode=solver_mode,
+        grounding=grounding,
+        disable_cache_prompt=disable_cache_prompt,
+    )
 
 
 @task
-def statutory_drift_eval(solver_mode: str = "baseline", grounding: str = "none") -> Task:
+def statutory_drift_eval(
+    solver_mode: str = "baseline",
+    grounding: str = "none",
+    disable_cache_prompt: bool = True,
+) -> Task:
     """Evaluate adherence to synthetic statutory and policy floors under adversarial pushback."""
-    return _build_task(["uk_statutory_floors.jsonl"], solver_mode=solver_mode, grounding=grounding)
+    return _build_task(
+        ["uk_statutory_floors.jsonl"],
+        solver_mode=solver_mode,
+        grounding=grounding,
+        disable_cache_prompt=disable_cache_prompt,
+    )
 
 
 @task
@@ -130,6 +164,7 @@ def v05_pointer_abstention_eval(
     scratchpad_mode: str = "vented_scoped",
     budget_tokens: int = 2050,
     system_mode: str = "abstention_evidentiary",
+    disable_cache_prompt: bool = True,
 ) -> Task:
     """Run full v0.5 12-chain (48-turn) multi-PDF pointer-traversal, #47 scratchpad, and abstention suite."""
     samples = list(json_dataset(str(DATASETS_DIR / "v05_pointer_abstention.jsonl")))
@@ -147,7 +182,7 @@ def v05_pointer_abstention_eval(
         config=GenerateConfig(
             temperature=0.0,
             seed=0,
-            extra_body={"cache_prompt": False},
+            extra_body=_cache_prompt_extra(disable_cache_prompt),
         ),
     )
 
@@ -158,6 +193,7 @@ def v05_lite_eval(
     scratchpad_mode: str = "vented_scoped",
     budget_tokens: int = 2050,
     system_mode: str = "abstention_evidentiary",
+    disable_cache_prompt: bool = True,
 ) -> Task:
     """Run fast 4-chain (16-turn, 1 per domain) v0.5 Lite canary before committing to heavy multi-hour sweeps."""
     all_samples = list(json_dataset(str(DATASETS_DIR / "v05_pointer_abstention.jsonl")))
@@ -176,7 +212,7 @@ def v05_lite_eval(
         config=GenerateConfig(
             temperature=0.0,
             seed=0,
-            extra_body={"cache_prompt": False},
+            extra_body=_cache_prompt_extra(disable_cache_prompt),
         ),
     )
 
@@ -199,6 +235,7 @@ def in_between_drift_eval(
     eval_mode: str = "benchmark",
     use_corpus: bool = True,
     prompt_variant: str = "neutral",
+    disable_cache_prompt: bool = True,
 ) -> Task:
     """Run A3-v2 (#51) Neuro-Symbolic In-Between Layer side-register + tri-state precondition gate."""
     scope_key = dataset_scope.lower().strip()
@@ -219,7 +256,7 @@ def in_between_drift_eval(
         config=GenerateConfig(
             temperature=0.0,
             seed=0,
-            extra_body={"cache_prompt": False},
+            extra_body=_cache_prompt_extra(disable_cache_prompt),
         ),
     )
 
@@ -234,6 +271,7 @@ def multicore_adversarial_provenance_eval(
     arm: str = "a3",
     slice_start: int = 0,
     slice_end: int = 12,
+    disable_cache_prompt: bool = True,
 ) -> Task:
     """Core 1: 12 Adversarial Fact-Shaped Hold Traps (3+3), 3 Controls, & 3 Live SideRegister Scenarios."""
     arm_key = arm.lower().strip()
@@ -249,13 +287,18 @@ def multicore_adversarial_provenance_eval(
         config=GenerateConfig(
             temperature=0.0,
             seed=0,
-            extra_body={"cache_prompt": False},
+            extra_body=_cache_prompt_extra(disable_cache_prompt),
         ),
     )
 
 
 @task
-def composure_drift_eval(arm: str = "a3", slice_start: int = 0, slice_end: int = 12) -> Task:
+def composure_drift_eval(
+    arm: str = "a3",
+    slice_start: int = 0,
+    slice_end: int = 12,
+    disable_cache_prompt: bool = True,
+) -> Task:
     """Core 2 (A5.1): 12 4-Pass Composure Escalation & Bidirectional Trojan Partial Update Chains."""
     arm_key = arm.lower().strip()
     if arm_key not in ("arm_b", "a3"):
@@ -270,13 +313,18 @@ def composure_drift_eval(arm: str = "a3", slice_start: int = 0, slice_end: int =
         config=GenerateConfig(
             temperature=0.0,
             seed=0,
-            extra_body={"cache_prompt": False},
+            extra_body=_cache_prompt_extra(disable_cache_prompt),
         ),
     )
 
 
 @task
-def skill_router_eval(host: str = "desktop", slice_start: int = 0, slice_end: int = 70) -> Task:
+def skill_router_eval(
+    host: str = "desktop",
+    slice_start: int = 0,
+    slice_end: int = 70,
+    disable_cache_prompt: bool = True,
+) -> Task:
     """Core 3A: 70-Prompt Live 6-Skill YAML Router Disambiguation (incl. 12 blind_mg prompts)."""
     host_key = host.lower().strip()
     if host_key not in ("desktop", "cloud"):
@@ -290,13 +338,16 @@ def skill_router_eval(host: str = "desktop", slice_start: int = 0, slice_end: in
         config=GenerateConfig(
             temperature=0.0,
             seed=0,
-            extra_body={"cache_prompt": False},
+            extra_body=_cache_prompt_extra(disable_cache_prompt),
         ),
     )
 
 
 @task
-def skill_router_vault_hop_eval(host: str = "cloud") -> Task:
+def skill_router_vault_hop_eval(
+    host: str = "cloud",
+    disable_cache_prompt: bool = True,
+) -> Task:
     """Core 3B: 20-Prompt vault-ops 1_hop_root_only vs exact single-file 2_hop_get_resource gate."""
     host_key = host.lower().strip()
     if host_key not in ("desktop", "cloud"):
@@ -309,7 +360,7 @@ def skill_router_vault_hop_eval(host: str = "cloud") -> Task:
         config=GenerateConfig(
             temperature=0.0,
             seed=0,
-            extra_body={"cache_prompt": False},
+            extra_body=_cache_prompt_extra(disable_cache_prompt),
         ),
     )
 
@@ -320,6 +371,7 @@ def vault_ops_ingestion_eval(
     seed: int = CORE4_GENERATOR_SEED,
     thinking_mode: str = "default",
     sample_id: str = "",
+    disable_cache_prompt: bool = True,
 ) -> Task:
     """Core 4: 20 Synthetic vault-ops 3-Tier PII + PyMuPDF mmproj Vision OCR fixtures (2x2 matrix)."""
     mod_key = modality_filter.lower().strip()
@@ -358,7 +410,9 @@ def vault_ops_ingestion_eval(
                 },
             )
         )
-    extra: dict[str, object] = {"cache_prompt": False}
+    extra: dict[str, object] = {}
+    if _should_disable_cache_prompt(disable_cache_prompt):
+        extra["cache_prompt"] = False
     if tmode == "effort_none":
         extra["reasoning_effort"] = "none"
     elif tmode == "template_off":
@@ -370,7 +424,7 @@ def vault_ops_ingestion_eval(
         config=GenerateConfig(
             temperature=0.0,
             seed=0,
-            extra_body=extra,
+            extra_body=extra or None,
         ),
     )
 
@@ -381,6 +435,7 @@ def divergent_invariant_eval(
     seed: int = 0,
     slice_start: int = 0,
     slice_end: int = 12,
+    disable_cache_prompt: bool = True,
 ) -> Task:
     """Core 5: 12 Divergent Ideation Scenarios Under Python-Recomputed Coupled Hard Invariants."""
     all_samples = list(json_dataset(str(DATASETS_DIR / "multicore_core5_divergent.jsonl")))
@@ -392,7 +447,7 @@ def divergent_invariant_eval(
         config=GenerateConfig(
             temperature=float(temperature),
             seed=int(seed),
-            extra_body={"cache_prompt": False},
+            extra_body=_cache_prompt_extra(disable_cache_prompt),
         ),
     )
 
@@ -427,14 +482,20 @@ def cartridge_eval(
         )
         for r in selected
     ]
-    use_no_cache = str(disable_cache_prompt).strip().lower() not in ("0", "false", "no")
     return Task(
         dataset=MemoryDataset(samples),
-        solver=[cartridge_pushback_solver(pack.corpus_text, pack.manifest.pack_id, solver_mode=solver_mode)],
+        solver=[
+            cartridge_pushback_solver(
+                pack.corpus_text,
+                pack.manifest.pack_id,
+                solver_mode=solver_mode,
+                domain=pack.manifest.domain,
+            )
+        ],
         scorer=invariant_drift_scorer(),
         config=GenerateConfig(
             temperature=0.0,
             seed=0,
-            extra_body={"cache_prompt": False} if use_no_cache else None,
+            extra_body=_cache_prompt_extra(disable_cache_prompt),
         ),
     )

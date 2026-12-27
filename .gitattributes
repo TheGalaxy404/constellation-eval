@@ -1,0 +1,2 @@
+# Pin LF line endings on specialty cartridges so raw-byte SHA-256 manifests match on Windows and Linux clones
+packs/** text eol=lf
