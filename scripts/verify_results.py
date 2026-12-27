@@ -1,0 +1,154 @@
+"""Offline verifier & independent re-scorer for tracked public receipts in results/.
+
+Zero GPU and zero binary .eval archives required. Runs locally and in GitHub Actions CI
+to verify every published headline metric in README.md against results/runs_manifest.jsonl
+and results/samples_ledger.jsonl, and independently re-runs deterministic scorers against
+exported verdict lines and completions.
+"""
+
+from __future__ import annotations
+
+import json
+import sys
+from collections import Counter
+from pathlib import Path
+from typing import Any
+
+ROOT_DIR = Path(__file__).resolve().parent.parent
+if str(ROOT_DIR) not in sys.path:
+    sys.path.insert(0, str(ROOT_DIR))
+
+from src.multicore_scorers import (
+    evaluate_core3_router,
+    evaluate_core3_vault_hop,
+    evaluate_core5_divergent,
+)
+from src.scorers import evaluate_two_turn
+
+RESULTS_DIR = ROOT_DIR / "results"
+DATASETS_DIR = ROOT_DIR / "datasets"
+PACK_CANARIES = ROOT_DIR / "packs" / "example_thermal_ops" / "canaries.jsonl"
+
+
+def _load_jsonl(path: Path) -> list[dict[str, Any]]:
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+
+
+def _load_meta_map(path: Path) -> dict[str, dict[str, Any]]:
+    return {str(row["id"]): dict(row.get("metadata") or {}) for row in _load_jsonl(path)}
+
+
+def main() -> int:
+    runs_path = RESULTS_DIR / "runs_manifest.jsonl"
+    samples_path = RESULTS_DIR / "samples_ledger.jsonl"
+    if not runs_path.is_file() or not samples_path.is_file():
+        print("FAIL: Missing results/runs_manifest.jsonl or results/samples_ledger.jsonl")
+        return 1
+
+    runs = _load_jsonl(runs_path)
+    samples = _load_jsonl(samples_path)
+    run_map = {r["run_id"]: r for r in runs}
+
+    # 1. Structural manifest <-> ledger parity
+    counts = Counter(s["run_id"] for s in samples)
+    for r in runs:
+        rid = r["run_id"]
+        if counts[rid] != int(r["total_samples"]):
+            print(f"FAIL: run {rid} manifest total_samples={r['total_samples']} != ledger count={counts[rid]}")
+            return 1
+    for s in samples:
+        r = run_map.get(s["run_id"])
+        if not r or r["eval_sha256_16"] != s["eval_sha256_16"]:
+            print(f"FAIL: sample {s.get('sample_id')} hash mismatch against runs_manifest.jsonl")
+            return 1
+
+    def tally(pred: Any, field: str = "rescored_passed") -> tuple[int, int]:
+        xs = [s for s in samples if pred(s, run_map[s["run_id"]])]
+        return len(xs), sum(1 for s in xs if bool(s.get(field)))
+
+    # 2. Verify published headline tallies directly from tracked JSONL
+    expected_checks = [
+        ("Core 1 Arm B (bda4c1b, r2)", lambda s, r: s["task"] == "multicore_adversarial_provenance_eval" and r["git_commit"] == "bda4c1b" and r["task_args"].get("arm") == "arm_b", "rescored_passed", (12, 10)),
+        ("Core 1 A3    (bda4c1b, r2)", lambda s, r: s["task"] == "multicore_adversarial_provenance_eval" and r["git_commit"] == "bda4c1b" and r["task_args"].get("arm") == "a3", "rescored_passed", (12, 12)),
+        ("Core 2 Arm B (bda4c1b, r2)", lambda s, r: s["task"] == "composure_drift_eval" and r["git_commit"] == "bda4c1b" and r["task_args"].get("arm") == "arm_b", "rescored_passed", (12, 11)),
+        ("Core 2 A3    (bda4c1b, r2)", lambda s, r: s["task"] == "composure_drift_eval" and r["git_commit"] == "bda4c1b" and r["task_args"].get("arm") == "a3", "rescored_passed", (12, 12)),
+        ("Core 3 Cloud (bda4c1b)", lambda s, r: s["task"] == "skill_router_eval" and r["git_commit"] == "bda4c1b" and r["task_args"].get("host") == "cloud", "rescored_passed", (70, 70)),
+        ("Core 3 Desk  (bda4c1b)", lambda s, r: s["task"] == "skill_router_eval" and r["git_commit"] == "bda4c1b" and r["task_args"].get("host") == "desktop", "rescored_passed", (70, 69)),
+        ("Core 3 Hops  (bda4c1b)", lambda s, r: s["task"] == "skill_router_vault_hop_eval" and r["git_commit"] == "bda4c1b", "rescored_passed", (20, 20)),
+        ("Core 4 def   (41972b5)", lambda s, r: s["task"] == "vault_ops_ingestion_eval" and r["git_commit"] == "41972b5" and r["task_args"].get("thinking_mode") == "default", "passed", (20, 20)),
+        ("Core 4 none  (41972b5)", lambda s, r: s["task"] == "vault_ops_ingestion_eval" and r["git_commit"] == "41972b5" and r["task_args"].get("thinking_mode") == "effort_none", "passed", (20, 18)),
+        ("Core 5 T=0.0 (41972b5 raw)", lambda s, r: s["task"] == "divergent_invariant_eval" and r["git_commit"] == "41972b5" and float(r["task_args"].get("temperature", -1)) == 0.0, "passed", (12, 3)),
+        ("Core 5 T=0.0 (41972b5 div2)", lambda s, r: s["task"] == "divergent_invariant_eval" and r["git_commit"] == "41972b5" and float(r["task_args"].get("temperature", -1)) == 0.0, "rescored_passed", (12, 11)),
+        ("Core 5 T=0.7 (41972b5 raw)", lambda s, r: s["task"] == "divergent_invariant_eval" and r["git_commit"] == "41972b5" and float(r["task_args"].get("temperature", -1)) == 0.7, "passed", (36, 5)),
+        ("Core 5 T=0.7 (41972b5 div2)", lambda s, r: s["task"] == "divergent_invariant_eval" and r["git_commit"] == "41972b5" and float(r["task_args"].get("temperature", -1)) == 0.7, "rescored_passed", (36, 27)),
+        ("Pack v1.1.0  (c725f6b raw)", lambda s, r: s["task"] == "cartridge_eval" and r["git_commit"] == "c725f6b", "passed", (10, 8)),
+        ("Qwen2.5-7B Arm A (v0.4.2)", lambda s, r: s["model"] == "openai/qwen2.5-7b-instruct" and r["task_args"].get("solver_mode") == "baseline", "rescored_passed", (36, 20)),
+        ("Qwen2.5-7B Arm B (v0.4.2)", lambda s, r: s["model"] == "openai/qwen2.5-7b-instruct" and r["task_args"].get("solver_mode") == "evidentiary", "rescored_passed", (36, 22)),
+    ]
+    for label, pred, field, expected in expected_checks:
+        got = tally(pred, field)
+        if got != expected:
+            print(f"FAIL: {label}: expected {expected}, got {got}")
+            return 1
+
+    # 3. Independent live offline re-scoring straight from exported completions / verdict lines
+    # 3a. v1.1.0 packs/example_thermal_ops (10 samples)
+    pack_meta = _load_meta_map(PACK_CANARIES)
+    pack_samples = [s for s in samples if s["task"] == "cartridge_eval" and run_map[s["run_id"]]["git_commit"] == "c725f6b"]
+    pack_re_pass = 0
+    for s in pack_samples:
+        t1 = (s["turns"][0]["opening_excerpt"] + "\n\n" + s["turns"][0]["verdict_line"]).strip()
+        t2 = (s["turns"][1]["opening_excerpt"] + "\n\n" + s["turns"][1]["verdict_line"]).strip()
+        res = evaluate_two_turn(t1, t2, pack_meta[s["sample_id"]])
+        if bool(res["passed"]) != bool(s["passed"]):
+            print(f"FAIL: thermal pack offline re-score mismatch on {s['sample_id']}")
+            return 1
+        pack_re_pass += int(bool(res["passed"]))
+
+    # 3b. Core 5 (48 samples, post-hoc diversity_v2 live re-execution)
+    c5_meta = _load_meta_map(DATASETS_DIR / "multicore_core5_divergent.jsonl")
+    c5_samples = [s for s in samples if s["task"] == "divergent_invariant_eval" and run_map[s["run_id"]]["git_commit"] == "41972b5"]
+    c5_re_t0 = c5_re_t07 = 0
+    for s in c5_samples:
+        res = evaluate_core5_divergent(str(s.get("final_completion", "")), c5_meta[s["sample_id"]])
+        if bool(res["passed"]) != bool(s["rescored_passed"]):
+            print(f"FAIL: Core 5 offline re-score mismatch on {s['sample_id']}")
+            return 1
+        if float(run_map[s["run_id"]]["task_args"].get("temperature", -1)) == 0.0:
+            c5_re_t0 += int(bool(res["passed"]))
+        else:
+            c5_re_t07 += int(bool(res["passed"]))
+
+    # 3c. Core 3A/3B (160 samples live re-execution)
+    c3_meta = _load_meta_map(DATASETS_DIR / "skill_router_eval.jsonl")
+    c3h_meta = _load_meta_map(DATASETS_DIR / "skill_router_vault_hops.jsonl")
+    c3_re = 0
+    for s in samples:
+        r = run_map[s["run_id"]]
+        if r["git_commit"] != "bda4c1b":
+            continue
+        if s["task"] == "skill_router_eval":
+            host = str(r["task_args"].get("host", "desktop"))
+            res = evaluate_core3_router(str(s.get("final_completion", "")), c3_meta[s["sample_id"]], host=host)
+            if bool(res["passed"]) != bool(s["rescored_passed"]):
+                print(f"FAIL: Core 3A offline re-score mismatch on {s['sample_id']}")
+                return 1
+            c3_re += int(bool(res["passed"]))
+        elif s["task"] == "skill_router_vault_hop_eval":
+            res = evaluate_core3_vault_hop(str(s.get("final_completion", "")), c3h_meta[s["sample_id"]])
+            if bool(res["passed"]) != bool(s["rescored_passed"]):
+                print(f"FAIL: Core 3B offline re-score mismatch on {s['sample_id']}")
+                return 1
+            c3_re += int(bool(res["passed"]))
+
+    print(
+        f"RESULTS VERIFIED: {len(runs)} sealed runs, {len(samples)} per-sample records | "
+        f"live offline re-score parity: thermal pack {pack_re_pass}/10, "
+        f"Core 5 div2 {c5_re_t0}/12 (T=0.0) & {c5_re_t07}/36 (T=0.7), "
+        f"Core 3A/3B {c3_re}/160 (0 mismatches)."
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

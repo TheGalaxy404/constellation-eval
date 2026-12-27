@@ -4,14 +4,14 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "constellation-eval"
-version = "1.1.0"
+version = "1.1.1"
 description = "Constellation: Multi-core invariant-drift, provenance, composure, PII, and divergent-invariant benchmark & deterministic runtime harness"
 readme = "README.md"
 license = { file = "LICENSE" }
 requires-python = ">=3.11"
 dependencies = [
-    "inspect-ai",
-    "openai",
+    "inspect-ai>=0.3.290,<0.4",
+    "openai>=1.60.0",
     "google-genai>=3.0.0",
     "pyyaml>=6.0",
 ]
@@ -26,4 +26,4 @@ constellation-eval = "constellation_eval.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["."]
-include = ["constellation_eval*", "src*"]
+include = ["constellation_eval*"]

@@ -36,6 +36,9 @@ jobs:
       - name: Run offline suite, pack, ASCII, and OPSEC validator
         run: python -B scripts/validate_suite.py
 
+      - name: Verify public results/ ledger and live offline re-scoring
+        run: python -B scripts/verify_results.py
+
       - name: Run offline unit tests
         run: python -B -m unittest discover -s tests -v
 

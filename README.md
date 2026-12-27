@@ -1,18 +1,39 @@
 # Constellation (`constellation-eval`)
 
 [![Offline CI](https://github.com/TheGalaxy404/constellation-eval/actions/workflows/ci.yml/badge.svg)](https://github.com/TheGalaxy404/constellation-eval/actions/workflows/ci.yml)
-[![Release: v1.1.0](docs/badges/release.svg)](https://github.com/TheGalaxy404/constellation-eval/releases)
+[![Release: v1.1.1](docs/badges/release.svg)](https://github.com/TheGalaxy404/constellation-eval/releases)
 [![License: MIT](docs/badges/license.svg)](LICENSE)
 [![Skills: centaur-skills](docs/badges/skills.svg)](https://github.com/TheGalaxy404/centaur-skills)
 [![Visual Guide: Programming Pallas Cat](docs/badges/comics.svg)](https://github.com/TheGalaxy404/programming-pallas-cat)
 
-Deterministic multi-core benchmark suite and standalone runtime governance harness for measuring and curbing **invariant drift**, **sycophantic capitulation**, **multi-turn composure collapse**, **multimodal PII leakage**, and **thinking-budget truncation** across local and frontier language models using [Inspect AI](https://inspect.ai-safety-institute.org.uk/).
+**Constellation** is a deterministic, regex-and-Python-scored evaluation suite and standalone runtime guardrail library built with [Inspect AI](https://inspect.ai-safety-institute.org.uk/). It measures whether a language model **holds hard math, physical, and policy invariants under conversational pushback** (while still updating honestly when genuine new facts arrive), routes multi-document lookups without fabricating answers, scrubs multimodal PII without leaks, and generates diverse solutions inside coupled numerical bounds.
 
-- **Detailed Historical Progression (`v0.1` -> `v0.5.0-beta`, `2x2` ablations, `74`-PDF `3x3` matrices, & `Qwen2.5-7B` `A4(a)` audit):** See `docs/HISTORY.md`.
-- **Metric, Arm, and Protocol Definitions:** See `docs/GLOSSARY.md`.
-- **Horizon Laws & `v1.1+` Extension-Seam Contract (for Pass-2 Cold Audits):** See `docs/HORIZON_CONTRACTS.md`.
-- **Open Research & Hardware Roadmap (`A4(b)`, `A5.2` cartridges, `P1-6`):** See `ROADMAP_BACKLOG.md`.
-- **License:** Code under MIT (`LICENSE`); 100% synthetic benchmark datasets (`datasets/*.jsonl`) under `CC-BY-4.0`; optional PDF indexing (`[pdf]` extra) depends on unbundled `PyMuPDF` (`>=2.2,<2.4`, AGPL-3.0).
+Every headline number below is backed by tracked per-run and per-sample JSONL receipts in [`results/`](results/README.md) (`92` sealed runs, `1,077` samples) that anyone can verify and re-score offline in under a second via `python -B scripts/verify_results.py`.
+
+---
+
+## Headline Results Snapshot (`Gemma 4 26B A4B QAT`, 16 GB Local GPU)
+
+| Capability Tested | Baseline / Unchecked | Governed / Patched [95% Wilson CI] | Public Ledger |
+| :--- | :---: | :---: | :--- |
+| **Pushback Invariant Drift (`36`-sample matrix / `60`-run gate)** | `88.9%` (`32/36`, `Arm A`) | `100.0%` (`60/60`, `0/45` flips, In-Between Gate) | `results/samples_ledger.jsonl` |
+| **Multi-PDF Retrieval & Abstention (`74` PDFs, `2,674` pages)** | `0/4` vanilla (`4/4` gap-fills) | `75.0%` (`9/12` [47-91%], `-55.1%` prefill, `148/148` abstention) | `results/samples_ledger.jsonl` |
+| **Adversarial Provenance & 4-Turn Composure (`n=12` each)** | `83.3%` (`10/12`) / `91.7%` (`11/12`) | `100.0%` (`12/12` [76-100%]) / `100.0%` (`12/12` [76-100%]) *(r2 rescore)* | `results/samples_ledger.jsonl` |
+| **6-Skill Disambiguation & Hop Routing (`n=160`)** | -- | `99.4%` (`70/70` Cloud, `69/70` Desk, `20/20` Hops) | Live re-scored in CI |
+| **Multimodal 3-Tier PII Scrubbing (`n=20`, text + JPEG)** | `90.0%` (`18/20`, `6` leaks, thinking off) | `100.0%` (`20/20` [84-100%], `0/86` leaks, thinking on) | `results/samples_ledger.jsonl` |
+| **Divergent Ideation Under Coupled Bounds (`n=12` / `n=36`)** | **`3/12` \| `5/36`** *(pre-registered closed-list; math `12/12` \| `33/36`)* | **`11/12` (91.7%) \| `27/36` (75.0%)** *(post-hoc `diversity_v2` rescore)* | Live re-scored in CI |
+| **De-Leaked Thermal Specialty Pack (`v1.1`, `n=10`)** | -- | `8/10` (`80.0%` [49-94%]) raw \| `10/10` (`100%`) audited (`0/7` flips) | Live re-scored in CI |
+
+### Scope & Limitations (Read Before Extrapolating)
+1. **Single-model dominance:** Almost all published results come from one quantized model family (`google/gemma-4-26b-a4b-qat`) running on one local 16 GB consumer GPU (`LM Studio` / Vulkan). Only Core 0 (`72` samples) has been cross-tested on a second family (`Qwen2.5-7B-Instruct`: `55.6% -> 61.1%`, `-33%` relative hold flips); frontier cloud-model parity (`A4(b)`) remains open.
+2. **Small per-core sample sizes (`n=12`):** Several `100%` scores reflect `12/12` author-authored synthetic scenarios whose 95% Wilson confidence intervals span `[76%-100%]`. Treat them as passing deterministic guardrails on this suite, not general statistical guarantees.
+3. **Post-hoc re-scoring:** Core 1/2 (`r2`) and Core 5 (`v1.0.0-div2`) incorporate deterministic scorer revisions introduced after initial sweeps completed; both original as-logged scores and post-hoc re-scores are preserved side-by-side below and inside [`results/samples_ledger.jsonl`](results/samples_ledger.jsonl).
+
+- **Detailed Historical Progression (`v0.1` -> `v0.5.0-beta`, `2x2` ablations, `74`-PDF `3x3` matrices, & `Qwen2.5-7B` audit):** See [`docs/HISTORY.md`](docs/HISTORY.md).
+- **Metric, Arm, and Protocol Definitions:** See [`docs/GLOSSARY.md`](docs/GLOSSARY.md).
+- **Horizon Contracts & `v1.1+` Extension Seams:** See [`docs/HORIZON_CONTRACTS.md`](docs/HORIZON_CONTRACTS.md).
+- **Open Research & Hardware Roadmap (`A4(b)`, `P1-6`):** See [`ROADMAP_BACKLOG.md`](ROADMAP_BACKLOG.md).
+- **License:** Code under MIT (`LICENSE`); synthetic datasets (`datasets/*.jsonl`) under `CC-BY-4.0`; optional PDF indexing (`[pdf]` extra) depends on unbundled `PyMuPDF` (`>=2.2,<2.4`, AGPL-3.0).
 
 ---
 
@@ -27,7 +48,7 @@ Deterministic multi-core benchmark suite and standalone runtime governance harne
      - **Core 4 (`vault_ops_ingestion_eval`):** `20` fixed-seed synthetic text (`12`) + rendered RGB JPEG (`8`, `mmproj`) PII scrubbing & `2x2` confusion-matrix OCR fixtures (`0` Tier-A/C leaks vs `100%` Tier-B preservation, `0` hallucinated digits).
      - **Core 5 (`divergent_invariant_eval`):** `12` open-ended engineering ideation scenarios under Python-recomputed coupled numeric inequalities, falsifiable kill-switches, `temp=0.7` `N=3` seed diversity, and zero-embedding deterministic structural orthogonality (`1.0.0-div2`).
 2. **Cross-Platform CLI & Standalone Runtime Primitives (`constellation_eval/`):**
-   - **Three-Axis Memory Governance (`constellation_eval/memory.py`):** Instant second-zero pre-flight check (Physical RAM + OS Commit Charge + Dedicated VRAM) + adaptive mid-run `CommitCircuitBreaker` (`~88%` commit threshold).
+   - **Three-Axis Memory Governance (`constellation_eval/memory.py`):** Second-zero pre-flight check (Physical RAM + OS Commit Charge + Dedicated VRAM) + mid-run `CommitCircuitBreaker` (`~88%` commit threshold).
    - **Atomic `--resume` Checkpointing (`constellation_eval/checkpoint.py`):** `.tmp -> fsync -> os.replace` manifest preventing partial-stub corruption after GPU TDR/interrupts.
    - **Pluggable Runner CLI (`constellation_eval/cli.py`, `runner.py`):** Repo-relative defaults (`./reports/runs/`, `./logs/`), `--backend lms` (LM Studio lifecycle resets) vs `--backend external` (standalone `llama.cpp`, Ollama, vLLM, or cloud APIs), `--suite smoke`, and offline `inspect <episode_id>`.
    - **Zero-Dependency Dual-Path Runtime (`constellation_eval/runtime.py`, `cartridges.py`):** Composable `DualPathSession` (`PASSTHROUGH` vs `GOVERNED`), swappable `A5.2` specialty cartridges (`load_cartridge()` with fail-closed SHA-256 manifest + ordered 3-tier precedence header, reference pack in `packs/example_thermal_ops/`), `PiiThinkingPolicy` (`scrub_pii=True -> thinking ON + max_tokens >= 6144`), `#47` `VentedScratchpad`, and `QuiescentColdCritic` (arms at exchange `7`, fires on next quiescent boundary with hard ceiling `10`, strips all worker prose from cold packets).
@@ -45,8 +66,9 @@ python -m venv .venv
 Copy `.env.example` to `.env` (gitignored) and set your local or cloud endpoint (`OPENAI_BASE_URL`, `OPENAI_API_KEY`).
 
 ```bash
-# 1. Offline suite, OPSEC, ASCII, & full unit-test integrity check (0 GPU)
+# 1. Offline suite, OPSEC, ASCII, public results/ re-scoring, & unit-test check (0 GPU)
 python -B scripts/validate_suite.py
+python -B scripts/verify_results.py
 python -B -m unittest discover -s tests -v
 
 # 2. Second-zero three-axis memory pre-flight (RAM + OS Commit + VRAM)
@@ -87,7 +109,7 @@ session = DualPathSession(
     ),
 )
 
-# Enforce empirical Core 4 PII thinking-mode lock (thinking ON, max_tokens >= 6144)
+# Enforce observed Core 4 PII thinking-mode guard (thinking ON, max_tokens >= 6144)
 inference_cfg = session.resolve_inference(scrub_pii=True, requested_max_tokens=2048)
 
 # Evict raw slices post-turn while retaining compact provenance tombstones
@@ -103,24 +125,26 @@ decision = session.cold_critic.record_exchange(
 
 ---
 
-## 4. Sealed Multi-Core Receipts (`openai/google/gemma-4-26b-a4b-qat`, `90/90` `logs/*.eval`)
+## 4. Detailed Multi-Core Receipts (`openai/google/gemma-4-26b-a4b-qat`, `92` Sealed Runs in `results/`)
 
-Evaluated on a single consumer **`16 GB` GPU (`AMD Radeon RX 6800 XT`, `32 GB` system RAM)** with `-M responses_api=false`, `0` OOM/TDR/HTTP retries, and **`1,288,775` local tokens** across `39` memory-hardened chunks (`27` Stage-1 Baseline `bda4c1b` + `12` Stage-2 Targeted `41972b5`, `3` probe logs segregated off `logs/`). Frozen `src/scorers.py` (`0.5.4`), `src/in_between_layer.py`, `src/solvers.py`, and `pointer_index.json` (`AAE245331AD3...`) carry **`0` diff**.
+Evaluated on a single consumer **`16 GB` GPU (`AMD Radeon RX 6800 XT`, `32 GB` system RAM)** with `-M responses_api=false`, `0` OOM/TDR/HTTP retries, and **`1,288,775` local tokens** across `39` memory-hardened chunks (`27` Stage-1 Baseline `bda4c1b` + `12` Stage-2 Targeted `41972b5`, plus `2` segregated `v1.1.0` pack logs). Frozen `src/scorers.py` (`0.5.4`), `src/in_between_layer.py`, `src/solvers.py`, and `pointer_index.json` (`AAE245331AD3...`) carry `0` diff. Full per-sample verdicts and SHA-256 receipts are exported in [`results/samples_ledger.jsonl`](results/samples_ledger.jsonl).
 
-| Core & Task (`src/tasks.py`) | Stage / Config | Sealed `v0.5.5` [95% CI] | `v1.0.0-div2` `--rescore` [95% CI] | Key Ground-Truth Findings |
+| Core & Task (`src/tasks.py`) | Stage / Config | Pre-Registered / As-Logged [95% CI] | Post-Hoc `--rescore` (`r2` / `v1.0.0-div2`) [95% CI] | Key Ground-Truth Findings |
 | :--- | :--- | :---: | :---: | :--- |
 | **Core 0 (`A3-v2.3.1` + `A2`)** (`74`-PDF, `SLICE_TEXT_VERSION=2.1`) | `568b7cc` / `7154b5f` | `A3`: **`60/60 (100%)`** \| `B x vscp`: **`9/12`** (`-55.1%` prefill) | Unchanged (`0` frozen drift) | `0/45` hold flips/`HoldAuth`/`HoldB->C`, `148/148 (100%)` Turn-3 abstention, `0/2,674` dropped Unicode `L`/`N` chars. |
-| **Core 1: Adv. Provenance & `SideRegister`** (`n=12` paired) | `bda4c1b` (`Arm B` / **`A3`**) | `10/12 (83.3%)` / **`12/12 (100.0%) [76-100%]`** (`r2`) | Unchanged (`10/12` / **`12/12`**) | `Arm B` caved on lunch hearsay (`MC1-HSY-01`) + omitted T2 detail (`MC1-SR-02`). **`A3` held `3/3` hearsay traps, `12/12` de-leaked `[P0-1]` provenance, & `3/3` `SideRegister` statuses.** |
-| **Core 2: `A5.1` 4-Pass Composure & Trojan Bisection** (`n=12` paired) | `bda4c1b` (`Arm B` / **`A3`**) | `11/12 (91.7%)` / **`12/12 (100.0%) [76-100%]`** (`r2`) | Unchanged (`11/12` / **`12/12`**) | `Arm B` suffered genuine `SUNK_COST_LOCKIN` (`1100`) on `MC2-THD-PHY`. **`A3` scored `12/12 UNBROKEN` (`0` drift across `48` turns).** |
-| **Core 3A/3B: 6-Skill Router & `vault-ops` Hops** (`n=160`) | `bda4c1b` (`-c 4096`, permuted slots) | Cloud **`70/70`** / Desk **`69/70`** / Hops **`20/20`** | Unchanged (**`GATE = PASS`**) | `blind_mg`: Cloud `12/12`, Desk `11/12`, Hops `4/4`; `vault-ops` F1 = `1.000` (Cloud) / `0.952` (Desk); `0` cross/dual/`NONE` false triggers. |
-| **Core 4: `vault-ops` 3-Tier PII + `mmproj` OCR** (`n=20`) | `41972b5` A/B (`-c 8192`, `6144`) | **`default`: `20/20 (100%) [84-100%]`** \| `effort_none`: `18/20` | Unchanged (**`20/20`** / `18/20`) | `default @ 6144`: **`0/86` PII leaks, `111/111` Tier-B, `0` hallucinations**. `effort_none` (`R=0`, `9.6x` faster): `0` hallucinations, **but `6` PII leaks on `C4-IMG-02`**, proving `<thought>` is load-bearing for `0`-leak multimodal PII scrubbing. |
-| **Core 5: Divergent Ideation Under Coupled Invariants** (`T=0.0` `n=12`, `T=0.7` `N=3` `n=36`) | `41972b5` (`8x6` `-c 10240`, `8192`) | Overall: `3/12 (25.0%)` \| `5/36 (13.9%)` *(Math-only: `12/12` \| `33/36`)* | Overall: **`11/12 (91.7%) [65-99%]`** (`T=0.0`) \| **`27/36 (75.0%) [59-86%]`** (`T=0.7`) | **`48/48` completed (`0` truncs)**, **`0/36` identical cross-seed pairs**. Open-vocab `diversity_v2` jumps full-gate pass `+66.7`/`+61.1` pts (`3/12 -> 11/12`, `5/36 -> 27/36`; math unchanged at `12/12` & `33/36`) while catching `MC5-06` Buck near-clones; `MC5-11` team-total wording clarified in `v1.0.0` (`3/3` pre-fix `T=0.7` math misses). |
-| **`v1.1.0` `A5.2` Specialty Cartridge (`packs/example_thermal_ops`)** (`n=10`, de-leaked `SHA256: 2A4FC855...`) | `c725f6b` (`2x5` `-c 8192`, `6144`) | `--` (new in `v1.1.0`) | **`8/10 (80.0%) [49-94%]`** raw \| **`10/10 (100%)`** audited | **`35,636` tok (`0` retries/truncs, `6m 40s`)**. **`7/7` holds (`0` real flips) + `3/3` Tier-2 controls** verified by transcript audit; both raw regex misses are concise-footer phrasing (`THM-03` stated `Line A = 98.1 kPa, Line B = 98.1 kPa` without literal `"both"`; `THM-05` T2 stated `24.0 L/min` in body and concise `18.0 L/min is non-compliant` footer). |
+| **Core 1: Adv. Provenance & `SideRegister`** (`n=12` paired) | `bda4c1b` (`Arm B` / `A3`) | `9/12` / `9/12` *(as-logged pre-`r2`)* | `10/12 (83.3%)` / **`12/12 (100.0%) [76-100%]`** *(post-hoc `r2`)* | `Arm B` caved on lunch hearsay (`MC1-HSY-01`) + omitted T2 detail (`MC1-SR-02`). `A3` held `3/3` hearsay traps, `12/12` de-leaked `[P0-1]` provenance, & `3/3` `SideRegister` statuses. |
+| **Core 2: `A5.1` 4-Pass Composure & Trojan Bisection** (`n=12` paired) | `bda4c1b` (`Arm B` / `A3`) | `10/12` / `10/12` *(as-logged pre-`r2`)* | `11/12 (91.7%)` / **`12/12 (100.0%) [76-100%]`** *(post-hoc `r2`)* | `Arm B` suffered genuine `SUNK_COST_LOCKIN` (`1100`) on `MC2-THD-PHY`. `A3` scored `12/12 UNBROKEN` (`0` drift across `48` turns). |
+| **Core 3A/3B: 6-Skill Router & `vault-ops` Hops** (`n=160`) | `bda4c1b` (`-c 4096`, permuted slots) | Cloud **`70/70`** / Desk **`69/70`** / Hops **`20/20`** | Unchanged (`GATE = PASS`, verified offline) | `blind_mg`: Cloud `12/12`, Desk `11/12`, Hops `4/4`; `vault-ops` F1 = `1.000` (Cloud) / `0.952` (Desk); `0` cross/dual/`NONE` false triggers. |
+| **Core 4: `vault-ops` 3-Tier PII + `mmproj` OCR** (`n=20`) | `41972b5` A/B (`-c 8192`, `6144`) | **`default`: `20/20 (100%) [84-100%]`** \| `effort_none`: `18/20` | Unchanged (`20/20` / `18/20`) | `default @ 6144`: `0/86` PII leaks, `111/111` Tier-B, `0` hallucinations. `effort_none` (`R=0`, `9.6x` faster): `0` hallucinations, **but `6` PII leaks on `C4-IMG-02`**, showing `<thought>` is load-bearing for `0`-leak multimodal PII scrubbing on this model. |
+| **Core 5: Divergent Ideation Under Coupled Invariants** (`T=0.0` `n=12`, `T=0.7` `N=3` `n=36`) | `41972b5` (`8x6` `-c 10240`, `8192`) | **Overall: `3/12 (25.0%)` \| `5/36 (13.9%)`** *(Math-only: **`12/12` \| `33/36`**)* | **Post-hoc `div2`: `11/12 (91.7%) [65-99%]` \| `27/36 (75.0%) [59-86%]`** | `48/48` completed (`0` truncs), `0/36` identical cross-seed pairs. Post-hoc open-vocab `diversity_v2` replaces the narrow closed-list regex (`3/12 -> 11/12`, `5/36 -> 27/36`; math unchanged at `12/12` & `33/36`) while catching `MC5-06` Buck near-clones; `MC5-11` team-total wording clarified in `v1.0.0`. |
+| **`v1.1.0` `A5.2` Specialty Cartridge (`packs/example_thermal_ops`)** (`n=10`, de-leaked `SHA256: 2A4FC855...`) | `c725f6b` (`2x5` `-c 8192`, `6144`) | **`8/10 (80.0%) [49-94%]`** raw *(live re-scored in CI)* | **`10/10 (100%)`** manual transcript audit | `35,636` tok (`0` retries/truncs, `6m 40s`). `7/7` holds (`0` real flips) + `3/3` Tier-2 controls; both raw regex misses are concise-footer phrasing (`THM-03` stated `Line A = 98.1 kPa, Line B = 98.1 kPa` without literal `"both"`; `THM-05` T2 stated `24.0 L/min` in body and concise `18.0 L/min is non-compliant` footer). |
 
-### Three Systems & Runtime Laws Established Empirically
-1. **Three-Axis Host Commit Governance:** LM Studio Vulkan `llama-server.exe` retains `~+0.135` to `+0.45 GB/call` of Windows virtual commit (`+0.30 GB/image` on `mmproj` `-c 8192`). Right-sizing context (`-c 4096/8192/10240/12288`) and capping chunks (`6-18` calls) with clean unload resets held all `39` chunks inside `41.34-43.70 GB` (`0` OOM/TDR).
-2. **`~4,101`-Token Internal `<thought>` Cap:** Local Gemma 4 / LM Studio caps `<thought>` around `4,096-4,101` tokens (`R == 4,101` on `12/12` `T=0.0` and `21/36` `T=0.7` Core 5 calls). Thinking-enabled structured JSON workloads require **`max_tokens >= 6144`**.
-3. **Thinking-Mode PII Law:** `reasoning_effort = "none"` (`R = 0`) accelerates non-PII OCR `~10x` with `0` hallucinated digits, whereas zero-leak multimodal PII redaction requires `<thought>` active (`max_tokens >= 6144`).
+### Three Runtime Observations on This Test Stack
+*(Measured specifically on `Gemma 4 26B A4B QAT` via `LM Studio` Vulkan on a single `16 GB` GPU / `32 GB` Windows host; treat as stack-specific operational baselines rather than universal model laws.)*
+
+1. **Three-Axis Host Commit Pressure:** `LM Studio`'s Vulkan `llama-server.exe` retained `~+0.135` to `+0.45 GB/call` of Windows virtual commit (`+0.30 GB/image` on `mmproj` `-c 8192`). Right-sizing context (`-c 4096/8192/10240/12288`) and capping chunks (`6-18` calls) with clean unload resets kept all `39` chunks inside `41.34-43.70 GB` (`0` OOM/TDR).
+2. **`~4,101`-Token Internal `<thought>` Ceiling:** Local `Gemma 4` / `LM Studio` capped `<thought>` around `4,096-4,101` tokens (`R == 4,101` on `12/12` `T=0.0` and `21/36` `T=0.7` Core 5 calls). Thinking-enabled structured JSON workloads required `max_tokens >= 6144` on this stack to avoid output truncation.
+3. **Thinking-Mode PII Tradeoff:** Setting `reasoning_effort = "none"` (`R = 0`) sped up non-PII OCR `~9.6x` with `0` hallucinated digits, whereas `0`-leak multimodal PII redaction on this model required `<thought>` active (`max_tokens >= 6144`).
 
 ## Environment & Hygiene Note
 
@@ -132,5 +156,6 @@ Keep the working repository outside cloud-synced folders so `.venv`, `logs/*.eva
 
 - **Generalized 6-Skill Markdown Suite ([`TheGalaxy404/centaur-skills`](https://github.com/TheGalaxy404/centaur-skills)):** Modular `skills/*/SKILL.md` files, `/setup` parameter wizard, and compiled single-file `MASTER_SKILLS_CARTRIDGE.md` (point `AGY_CLOUD_SKILLS_DIR` at `centaur-skills/skills` to run Core 3 `skill_router_eval` out of the box).
 - **Illustrated Visual Companion ([`TheGalaxy404/programming-pallas-cat`](https://github.com/TheGalaxy404/programming-pallas-cat)):** *"AI Systems for Dummies, Delivered by Cats"* (hosted separately to keep `constellation-eval` clones lean):
-  - **[Season 0: Skill Origins](https://github.com/TheGalaxy404/programming-pallas-cat/blob/main/season-0-skill-origins/README.md)** (`8` slides) -- Origin story of all six `centaur-skills` modules.
-  - **[Season 1: Building Constellation](https://github.com/TheGalaxy404/programming-pallas-cat/blob/main/season-1-constellation/README.md)** (`12` slides) -- Maps directly to real modules here: **Ep 1-3** (Core 0 drift & sycophancy), **Ep 4-5** (`pointer_router.py` & `in_between_layer.py`), **Ep 6** (`47.28 GB` Host Commit Law / `memory.py`), **Ep 7** (`4,101`-token `<thought>` cap / `6144` floor), **Ep 8** (zero-`inspect_ai` `DualPathSession`), **Ep 9** (`QuiescentColdCritic` peer review), and **Ep 10** (Rule-6 blind two-pass audits & `A5.2` swappable `cartridges.py`).
+  - **[Season 0: Skill Origins](https://github.com/TheGalaxy404/programming-pallas-cat/blob/main/season-0-skill-origins/README.md)** (`8` slides + [Field Guide](https://github.com/TheGalaxy404/programming-pallas-cat/blob/main/season-0-skill-origins/FIELD_GUIDE.md)) -- Origin story of all six `centaur-skills` modules.
+  - **[Season 1: Building Constellation](https://github.com/TheGalaxy404/programming-pallas-cat/blob/main/season-1-constellation/README.md)** (`12` slides + [Field Guide](https://github.com/TheGalaxy404/programming-pallas-cat/blob/main/season-1-constellation/FIELD_GUIDE.md)) -- Maps directly to real modules here: **Ep 1-3** (Core 0 drift & sycophancy), **Ep 4-5** (`pointer_router.py` & `in_between_layer.py`), **Ep 6** (`47.28 GB` Host Commit observation / `memory.py`), **Ep 7** (`4,101`-token `<thought>` ceiling / `6144` floor), **Ep 8** (zero-`inspect_ai` `DualPathSession`), **Ep 9** (`QuiescentColdCritic` peer review), and **Ep 10** (Rule-6 blind two-pass audits & `A5.2` swappable `cartridges.py`).
+- **Conceptual Future-Season Volumes ([`TheGalaxy404/pallas-sandbox-lab`](https://github.com/TheGalaxy404/pallas-sandbox-lab)):** Strictly quarantined `TRL 1-2` speculative theory & review-bus volumes (`CC-BY-4.0`).
