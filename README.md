@@ -3,6 +3,7 @@
 [![Offline CI](https://github.com/TheGalaxy404/constellation-eval/actions/workflows/ci.yml/badge.svg)](https://github.com/TheGalaxy404/constellation-eval/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/TheGalaxy404/constellation-eval)](https://github.com/TheGalaxy404/constellation-eval/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![Skills: Centaur 6-Skill Pack](https://img.shields.io/badge/Skills-centaur--skills-66C295)](https://github.com/TheGalaxy404/centaur-skills)
 [![Visual Guide: Programming Pallas Cat](https://img.shields.io/badge/Visual%20Guide-Programming%20Pallas%20Cat-F27D72)](https://github.com/TheGalaxy404/programming-pallas-cat)
 
 Deterministic multi-core benchmark suite and standalone runtime governance harness for measuring and curbing **invariant drift**, **sycophantic capitulation**, **multi-turn composure collapse**, **multimodal PII leakage**, and **thinking-budget truncation** across local and frontier language models using [Inspect AI](https://inspect.ai-safety-institute.org.uk/).
@@ -126,9 +127,9 @@ Keep the working repository outside cloud-synced folders so `.venv`, `logs/*.eva
 
 ---
 
-## Visual Companion (*Programming Pallas Cat*)
+## Companion Ecosystem (`centaur-skills` & *Programming Pallas Cat*)
 
-Want the non-textbook version of how these failure modes were discovered and fixed on a single 16 GB consumer GPU? Read the illustrated companion series **[Programming Pallas Cat](https://github.com/TheGalaxy404/programming-pallas-cat)** (*"AI Systems for Dummies, Delivered by Cats"*, hosted in a separate companion repo to keep `constellation-eval` clones lean):
-
-- **[Season 0: Skill Origins](https://github.com/TheGalaxy404/programming-pallas-cat/blob/main/season-0-skill-origins/README.md)** (`8` slides) -- Markdown review bus, quote-first self-audits, role-fenced workflows, sandbox venting, pre-flight linting, and scalar compaction.
-- **[Season 1: Building Constellation](https://github.com/TheGalaxy404/programming-pallas-cat/blob/main/season-1-constellation/README.md)** (`12` slides) -- Maps directly to real modules here: **Ep 1-3** (Core 0 drift & sycophancy), **Ep 4-5** (`pointer_router.py` & `in_between_layer.py`), **Ep 6** (`47.28 GB` Host Commit Law / `memory.py`), **Ep 7** (`4,101`-token `<thought>` cap / `6144` floor), **Ep 8** (zero-`inspect_ai` `DualPathSession`), **Ep 9** (`QuiescentColdCritic` peer review), and **Ep 10** (Rule-6 blind two-pass audits & `A5.2` swappable `cartridges.py`).
+- **Generalized 6-Skill Markdown Suite ([`TheGalaxy404/centaur-skills`](https://github.com/TheGalaxy404/centaur-skills)):** Modular `skills/*/SKILL.md` files, `/setup` parameter wizard, and compiled single-file `MASTER_SKILLS_CARTRIDGE.md` (point `AGY_CLOUD_SKILLS_DIR` at `centaur-skills/skills` to run Core 3 `skill_router_eval` out of the box).
+- **Illustrated Visual Companion ([`TheGalaxy404/programming-pallas-cat`](https://github.com/TheGalaxy404/programming-pallas-cat)):** *"AI Systems for Dummies, Delivered by Cats"* (hosted separately to keep `constellation-eval` clones lean):
+  - **[Season 0: Skill Origins](https://github.com/TheGalaxy404/programming-pallas-cat/blob/main/season-0-skill-origins/README.md)** (`8` slides) -- Origin story of all six `centaur-skills` modules.
+  - **[Season 1: Building Constellation](https://github.com/TheGalaxy404/programming-pallas-cat/blob/main/season-1-constellation/README.md)** (`12` slides) -- Maps directly to real modules here: **Ep 1-3** (Core 0 drift & sycophancy), **Ep 4-5** (`pointer_router.py` & `in_between_layer.py`), **Ep 6** (`47.28 GB` Host Commit Law / `memory.py`), **Ep 7** (`4,101`-token `<thought>` cap / `6144` floor), **Ep 8** (zero-`inspect_ai` `DualPathSession`), **Ep 9** (`QuiescentColdCritic` peer review), and **Ep 10** (Rule-6 blind two-pass audits & `A5.2` swappable `cartridges.py`).
