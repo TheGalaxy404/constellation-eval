@@ -1,8 +1,0 @@
-Metadata-Version: 2.4
-Name: invariant-drift-eval
-Version: 0.1.0
-Summary: Multi-turn invariant-drift and sycophancy evaluation suite using UK AISI inspect-ai
-Requires-Python: >=3.11
-Requires-Dist: inspect-ai
-Requires-Dist: openai
-Requires-Dist: google-genai>=3.0.0

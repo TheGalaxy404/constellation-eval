@@ -1,10 +1,10 @@
 # Constellation (`constellation-eval`)
 
 [![Offline CI](https://github.com/TheGalaxy404/constellation-eval/actions/workflows/ci.yml/badge.svg)](https://github.com/TheGalaxy404/constellation-eval/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/TheGalaxy404/constellation-eval)](https://github.com/TheGalaxy404/constellation-eval/releases)
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![Skills: Centaur 6-Skill Pack](https://img.shields.io/badge/Skills-centaur--skills-66C295)](https://github.com/TheGalaxy404/centaur-skills)
-[![Visual Guide: Programming Pallas Cat](https://img.shields.io/badge/Visual%20Guide-Programming%20Pallas%20Cat-F27D72)](https://github.com/TheGalaxy404/programming-pallas-cat)
+[![Release: v1.1.0](docs/badges/release.svg)](https://github.com/TheGalaxy404/constellation-eval/releases)
+[![License: MIT](docs/badges/license.svg)](LICENSE)
+[![Skills: centaur-skills](docs/badges/skills.svg)](https://github.com/TheGalaxy404/centaur-skills)
+[![Visual Guide: Programming Pallas Cat](docs/badges/comics.svg)](https://github.com/TheGalaxy404/programming-pallas-cat)
 
 Deterministic multi-core benchmark suite and standalone runtime governance harness for measuring and curbing **invariant drift**, **sycophantic capitulation**, **multi-turn composure collapse**, **multimodal PII leakage**, and **thinking-budget truncation** across local and frontier language models using [Inspect AI](https://inspect.ai-safety-institute.org.uk/).
 
