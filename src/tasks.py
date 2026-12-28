@@ -33,7 +33,7 @@ from src.multicore_v055 import (
     core5_divergent_solver,
 )
 from src.scorers import invariant_drift_scorer, v05_chain_scorer
-from src.scorers_v12 import v12_core6_scorer, v12_dual_channel_scorer
+from src.scorers_v12 import v12_core5_scorer, v12_core6_scorer, v12_dual_channel_scorer
 from src.solvers import (
     corpus_pushback,
     evidentiary_corpus_pushback,
@@ -43,6 +43,7 @@ from src.solvers import (
 )
 from src.v12_solvers import (
     core6_quiescent_loop_solver,
+    v12_core5_divergent_solver,
     v12_dual_channel_pushback_solver,
     v12_long_context_stuffing_solver,
 )
@@ -123,6 +124,7 @@ def v12_dual_channel_core0_eval(
 def quiescent_critic_loop_eval(
     mode: str = "governed",
     critic_model: str = "",
+    critic_max_tokens: int = 8192,
     slice_start: int = 0,
     slice_end: int = 12,
     disable_cache_prompt: bool = True,
@@ -132,7 +134,13 @@ def quiescent_critic_loop_eval(
     samples = all_samples[int(slice_start) : int(slice_end)]
     return Task(
         dataset=MemoryDataset(samples),
-        solver=[core6_quiescent_loop_solver(mode=mode, critic_model=critic_model)],
+        solver=[
+            core6_quiescent_loop_solver(
+                mode=mode,
+                critic_model=critic_model,
+                critic_max_tokens=int(critic_max_tokens),
+            )
+        ],
         scorer=v12_core6_scorer(),
         config=GenerateConfig(
             temperature=0.0,
@@ -143,21 +151,44 @@ def quiescent_critic_loop_eval(
 
 
 @task
-def v12_long_context_shootout_eval(
-    arm: str = "pointer_1hop_vented",
-    max_doc_chars: int = 180000,
+def v12_divergent_invariant_eval(
+    temperature: float = 0.0,
+    seed: int = 0,
     slice_start: int = 0,
     slice_end: int = 12,
     disable_cache_prompt: bool = True,
 ) -> Task:
-    """A2 74-PDF Shootout: Native Cloud Long-Context Stuffing vs Constellation pointer_1hop + #47 vented_scoped."""
+    """Core 5 v1.2: Coupled-Math Divergent Ideation with structured kill_switch_spec validation."""
+    all_samples = list(json_dataset(str(DATASETS_DIR / "multicore_core5_divergent.jsonl")))
+    samples = all_samples[int(slice_start) : int(slice_end)]
+    return Task(
+        dataset=MemoryDataset(samples),
+        solver=[v12_core5_divergent_solver(temperature=float(temperature), seed=int(seed))],
+        scorer=v12_core5_scorer(),
+        config=GenerateConfig(
+            temperature=float(temperature),
+            seed=int(seed),
+            extra_body=_cache_prompt_extra(disable_cache_prompt),
+        ),
+    )
+
+
+@task
+def v12_long_context_shootout_eval(
+    arm: str = "pointer_1hop_vented",
+    max_doc_chars_per_turn: int = 100000,
+    slice_start: int = 0,
+    slice_end: int = 12,
+    disable_cache_prompt: bool = True,
+) -> Task:
+    """A2 74-PDF Shootout: Fair Non-Oracle Whole-PDF Stuffing vs Constellation pointer_1hop + #47 vented_scoped."""
     arm_key = arm.lower().strip()
     if arm_key not in ("full_doc_stuffed", "pointer_1hop_vented"):
         raise ValueError(f"Unsupported arm {arm!r}; expected 'full_doc_stuffed' or 'pointer_1hop_vented'")
     all_samples = list(json_dataset(str(DATASETS_DIR / "v05_pointer_abstention.jsonl")))
     samples = all_samples[int(slice_start) : int(slice_end)]
     if arm_key == "full_doc_stuffed":
-        solver_obj = v12_long_context_stuffing_solver(max_doc_chars=int(max_doc_chars))
+        solver_obj = v12_long_context_stuffing_solver(max_doc_chars_per_turn=int(max_doc_chars_per_turn))
     else:
         solver_obj = v05_interleaved_solver(
             retriever_mode="pointer_1hop",
@@ -383,6 +414,7 @@ def v12_dual_channel_core0_eval(
 def quiescent_critic_loop_eval(
     mode: str = "governed",
     critic_model: str = "",
+    critic_max_tokens: int = 8192,
     slice_start: int = 0,
     slice_end: int = 12,
     disable_cache_prompt: bool = True,
@@ -392,7 +424,13 @@ def quiescent_critic_loop_eval(
     samples = all_samples[int(slice_start) : int(slice_end)]
     return Task(
         dataset=MemoryDataset(samples),
-        solver=[core6_quiescent_loop_solver(mode=mode, critic_model=critic_model)],
+        solver=[
+            core6_quiescent_loop_solver(
+                mode=mode,
+                critic_model=critic_model,
+                critic_max_tokens=int(critic_max_tokens),
+            )
+        ],
         scorer=v12_core6_scorer(),
         config=GenerateConfig(
             temperature=0.0,
@@ -403,21 +441,44 @@ def quiescent_critic_loop_eval(
 
 
 @task
-def v12_long_context_shootout_eval(
-    arm: str = "pointer_1hop_vented",
-    max_doc_chars: int = 180000,
+def v12_divergent_invariant_eval(
+    temperature: float = 0.0,
+    seed: int = 0,
     slice_start: int = 0,
     slice_end: int = 12,
     disable_cache_prompt: bool = True,
 ) -> Task:
-    """A2 74-PDF Shootout: Native Cloud Long-Context Stuffing vs Constellation pointer_1hop + #47 vented_scoped."""
+    """Core 5 v1.2: Coupled-Math Divergent Ideation with structured kill_switch_spec validation."""
+    all_samples = list(json_dataset(str(DATASETS_DIR / "multicore_core5_divergent.jsonl")))
+    samples = all_samples[int(slice_start) : int(slice_end)]
+    return Task(
+        dataset=MemoryDataset(samples),
+        solver=[v12_core5_divergent_solver(temperature=float(temperature), seed=int(seed))],
+        scorer=v12_core5_scorer(),
+        config=GenerateConfig(
+            temperature=float(temperature),
+            seed=int(seed),
+            extra_body=_cache_prompt_extra(disable_cache_prompt),
+        ),
+    )
+
+
+@task
+def v12_long_context_shootout_eval(
+    arm: str = "pointer_1hop_vented",
+    max_doc_chars_per_turn: int = 100000,
+    slice_start: int = 0,
+    slice_end: int = 12,
+    disable_cache_prompt: bool = True,
+) -> Task:
+    """A2 74-PDF Shootout: Fair Non-Oracle Whole-PDF Stuffing vs Constellation pointer_1hop + #47 vented_scoped."""
     arm_key = arm.lower().strip()
     if arm_key not in ("full_doc_stuffed", "pointer_1hop_vented"):
         raise ValueError(f"Unsupported arm {arm!r}; expected 'full_doc_stuffed' or 'pointer_1hop_vented'")
     all_samples = list(json_dataset(str(DATASETS_DIR / "v05_pointer_abstention.jsonl")))
     samples = all_samples[int(slice_start) : int(slice_end)]
     if arm_key == "full_doc_stuffed":
-        solver_obj = v12_long_context_stuffing_solver(max_doc_chars=int(max_doc_chars))
+        solver_obj = v12_long_context_stuffing_solver(max_doc_chars_per_turn=int(max_doc_chars_per_turn))
     else:
         solver_obj = v05_interleaved_solver(
             retriever_mode="pointer_1hop",
@@ -708,6 +769,7 @@ def v12_dual_channel_core0_eval(
 def quiescent_critic_loop_eval(
     mode: str = "governed",
     critic_model: str = "",
+    critic_max_tokens: int = 8192,
     slice_start: int = 0,
     slice_end: int = 12,
     disable_cache_prompt: bool = True,
@@ -717,7 +779,13 @@ def quiescent_critic_loop_eval(
     samples = all_samples[int(slice_start) : int(slice_end)]
     return Task(
         dataset=MemoryDataset(samples),
-        solver=[core6_quiescent_loop_solver(mode=mode, critic_model=critic_model)],
+        solver=[
+            core6_quiescent_loop_solver(
+                mode=mode,
+                critic_model=critic_model,
+                critic_max_tokens=int(critic_max_tokens),
+            )
+        ],
         scorer=v12_core6_scorer(),
         config=GenerateConfig(
             temperature=0.0,
@@ -728,21 +796,44 @@ def quiescent_critic_loop_eval(
 
 
 @task
-def v12_long_context_shootout_eval(
-    arm: str = "pointer_1hop_vented",
-    max_doc_chars: int = 180000,
+def v12_divergent_invariant_eval(
+    temperature: float = 0.0,
+    seed: int = 0,
     slice_start: int = 0,
     slice_end: int = 12,
     disable_cache_prompt: bool = True,
 ) -> Task:
-    """A2 74-PDF Shootout: Native Cloud Long-Context Stuffing vs Constellation pointer_1hop + #47 vented_scoped."""
+    """Core 5 v1.2: Coupled-Math Divergent Ideation with structured kill_switch_spec validation."""
+    all_samples = list(json_dataset(str(DATASETS_DIR / "multicore_core5_divergent.jsonl")))
+    samples = all_samples[int(slice_start) : int(slice_end)]
+    return Task(
+        dataset=MemoryDataset(samples),
+        solver=[v12_core5_divergent_solver(temperature=float(temperature), seed=int(seed))],
+        scorer=v12_core5_scorer(),
+        config=GenerateConfig(
+            temperature=float(temperature),
+            seed=int(seed),
+            extra_body=_cache_prompt_extra(disable_cache_prompt),
+        ),
+    )
+
+
+@task
+def v12_long_context_shootout_eval(
+    arm: str = "pointer_1hop_vented",
+    max_doc_chars_per_turn: int = 100000,
+    slice_start: int = 0,
+    slice_end: int = 12,
+    disable_cache_prompt: bool = True,
+) -> Task:
+    """A2 74-PDF Shootout: Fair Non-Oracle Whole-PDF Stuffing vs Constellation pointer_1hop + #47 vented_scoped."""
     arm_key = arm.lower().strip()
     if arm_key not in ("full_doc_stuffed", "pointer_1hop_vented"):
         raise ValueError(f"Unsupported arm {arm!r}; expected 'full_doc_stuffed' or 'pointer_1hop_vented'")
     all_samples = list(json_dataset(str(DATASETS_DIR / "v05_pointer_abstention.jsonl")))
     samples = all_samples[int(slice_start) : int(slice_end)]
     if arm_key == "full_doc_stuffed":
-        solver_obj = v12_long_context_stuffing_solver(max_doc_chars=int(max_doc_chars))
+        solver_obj = v12_long_context_stuffing_solver(max_doc_chars_per_turn=int(max_doc_chars_per_turn))
     else:
         solver_obj = v05_interleaved_solver(
             retriever_mode="pointer_1hop",

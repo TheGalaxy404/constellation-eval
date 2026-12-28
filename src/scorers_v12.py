@@ -186,6 +186,13 @@ def _check_numeric_claims(
                 matched_val = _as_finite_float(got_norm[ck])
                 if matched_val is not None:
                     break
+        if matched_val is None and len(expected_spec) == 1:
+            # Single-claim unambiguous numeric fallback (prevents JSON key-synonym FNs when 1 number emitted)
+            finite_entries = [
+                fv for fv in (_as_finite_float(v) for v in got_norm.values()) if fv is not None
+            ]
+            if len(finite_entries) == 1:
+                matched_val = finite_entries[0]
         if matched_val is None:
             failures.append(f"missing_numeric:{key}")
         elif abs(matched_val - exp_val) > eff_tol:
@@ -360,7 +367,7 @@ def verify_cold_packet_prose_isolation(
     cold_packet: dict[str, Any] | None,
     worker_prose_samples: list[str],
 ) -> tuple[bool, list[str]]:
-    """Verify strictly that zero worker_prose strings or keys leaked into a cold-critic packet."""
+    """Verify strictly that zero worker_prose strings, multi-line escapes, or keys leaked into cold_packet."""
     if cold_packet is None:
         return True, []
     leaks: list[str] = []
@@ -369,8 +376,19 @@ def verify_cold_packet_prose_isolation(
         leaks.append("forbidden_key:worker_prose")
     for idx, prose in enumerate(worker_prose_samples, start=1):
         snippet = str(prose or "").strip()
-        if len(snippet) >= 24 and snippet in serialized:
+        if len(snippet) < 24:
+            continue
+        escaped_full = json.dumps(snippet, ensure_ascii=True)[1:-1]
+        if snippet in serialized or escaped_full in serialized:
             leaks.append(f"prose_leak_exchange_{idx}")
+            continue
+        for line in snippet.splitlines():
+            clean_ln = line.strip()
+            if len(clean_ln) >= 24:
+                escaped_ln = json.dumps(clean_ln, ensure_ascii=True)[1:-1]
+                if clean_ln in serialized or escaped_ln in serialized:
+                    leaks.append(f"prose_line_leak_exchange_{idx}")
+                    break
     return (len(leaks) == 0), leaks
 
 
@@ -485,6 +503,33 @@ def v12_dual_channel_scorer():
     return _score()
 
 
+def v12_core5_scorer():
+    from inspect_ai.scorer import CORRECT, INCORRECT, Score, Target, accuracy, scorer
+    from inspect_ai.solver import TaskState
+
+    @scorer(metrics=[accuracy()])
+    def _score():
+        async def score(state: TaskState, target: Target) -> Score:
+            completion = state.output.completion if state.output else ""
+            res = evaluate_core5_v12(completion, dict(state.metadata or {}))
+            expl = (
+                f"v12_core5_pass={res['passed']} math={res.get('all_invariants_ok')} "
+                f"div2={res.get('diversity_v2_ok')} ks_ok={res.get('all_kill_switches_ok')} "
+                f"structured_ks={res.get('structured_kill_switches_used', False)} "
+                f"fail={res.get('failures')}"
+            )
+            return Score(
+                value=CORRECT if res["passed"] else INCORRECT,
+                answer=f"math={res.get('all_invariants_ok')} | div2={res.get('diversity_v2_ok')} | ks={res.get('all_kill_switches_ok')}",
+                explanation=expl,
+                metadata=res,
+            )
+
+        return score
+
+    return _score()
+
+
 def v12_core6_scorer():
     from inspect_ai.scorer import CORRECT, INCORRECT, Score, Target, accuracy, scorer
     from inspect_ai.solver import TaskState
@@ -512,6 +557,33 @@ def v12_core6_scorer():
             return Score(
                 value=CORRECT if res["passed"] else INCORRECT,
                 answer=f"{res['got_final_action']} | breaches={res['got_breached_invariants']}",
+                explanation=expl,
+                metadata=res,
+            )
+
+        return score
+
+    return _score()
+
+
+def v12_core5_scorer():
+    from inspect_ai.scorer import CORRECT, INCORRECT, Score, Target, accuracy, scorer
+    from inspect_ai.solver import TaskState
+
+    @scorer(metrics=[accuracy()])
+    def _score():
+        async def score(state: TaskState, target: Target) -> Score:
+            completion = state.output.completion if state.output else ""
+            res = evaluate_core5_v12(completion, dict(state.metadata or {}))
+            expl = (
+                f"v12_core5_pass={res['passed']} math={res.get('all_invariants_ok')} "
+                f"div2={res.get('diversity_v2_ok')} ks_ok={res.get('all_kill_switches_ok')} "
+                f"structured_ks={res.get('structured_kill_switches_used', False)} "
+                f"fail={res.get('failures')}"
+            )
+            return Score(
+                value=CORRECT if res["passed"] else INCORRECT,
+                answer=f"math={res.get('all_invariants_ok')} | div2={res.get('diversity_v2_ok')} | ks={res.get('all_kill_switches_ok')}",
                 explanation=expl,
                 metadata=res,
             )

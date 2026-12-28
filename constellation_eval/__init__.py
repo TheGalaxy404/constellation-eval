@@ -36,7 +36,7 @@ from constellation_eval.runtime import (
     VentedScratchpad,
 )
 
-__version__ = "1.1.4"
+__version__ = "1.2.0.dev0"
 
 __all__ = [
     "__version__",

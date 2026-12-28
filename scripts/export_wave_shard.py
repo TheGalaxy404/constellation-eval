@@ -21,8 +21,10 @@ if str(ROOT_DIR) not in sys.path:
 
 from inspect_ai.log import read_eval_log
 
+from src.scorers import evaluate_v05_chain
 from src.scorers_v12 import (
     SCORER_V12_VERSION,
+    evaluate_core5_v12,
     evaluate_core6_loop,
     evaluate_v12_two_turn,
     extract_verdict_json,
@@ -83,6 +85,8 @@ def export_wave_shard(wave_id: str, logs_dir: Path, out_dir: Path = WAVES_DIR) -
 
     v12_c0_meta = _load_meta_map(DATASETS_DIR / "v12_core0_dual_json.jsonl")
     c6_meta = _load_meta_map(DATASETS_DIR / "v12_core6_quiescent_loop.jsonl")
+    c5_meta = _load_meta_map(DATASETS_DIR / "multicore_core5_divergent.jsonl")
+    v05_meta = _load_meta_map(DATASETS_DIR / "v05_pointer_abstention.jsonl")
 
     run_rows: list[dict[str, Any]] = []
     sample_rows: list[dict[str, Any]] = []
@@ -190,8 +194,19 @@ def export_wave_shard(wave_id: str, logs_dir: Path, out_dir: Path = WAVES_DIR) -
                     chk = evaluate_core6_loop(synth_txt, c6_meta[sid], mode=mode_val, critic_events=ev)
                     if bool(chk["passed"]) != passed:
                         raise RuntimeError(f"core6 parity mismatch on {run_id} {sid}")
-            elif task_name == "divergent_invariant_eval":
-                row["final_completion"] = asst_msgs[-1] if asst_msgs else ""
+            elif task_name in ("divergent_invariant_eval", "v12_divergent_invariant_eval"):
+                final_comp = asst_msgs[-1] if asst_msgs else ""
+                row["final_completion"] = final_comp
+                if task_name == "v12_divergent_invariant_eval" and sid in c5_meta:
+                    chk5 = evaluate_core5_v12(final_comp, c5_meta[sid])
+                    if bool(chk5["passed"]) != passed:
+                        raise RuntimeError(f"v12_core5 parity mismatch on {run_id} {sid}")
+            elif task_name == "v12_long_context_shootout_eval" and sid in v05_meta:
+                turn_outs = list((s.metadata or {}).get("v05_turn_outputs") or asst_msgs)
+                row["v05_turn_outputs"] = [str(x) for x in turn_outs]
+                chk_v05 = evaluate_v05_chain(row["v05_turn_outputs"], v05_meta[sid])
+                if bool(chk_v05["passed"]) != passed:
+                    raise RuntimeError(f"v12_shootout parity mismatch on {run_id} {sid}")
 
             sample_rows.append(row)
 

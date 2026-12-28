@@ -12,15 +12,20 @@ Covers:
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 import sys
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
+
+from inspect_ai.model import ChatMessageAssistant, ChatMessageUser, ModelName, ModelOutput
+from inspect_ai.solver import TaskState
 
 from constellation_eval.cli import build_parser
 from constellation_eval.runner import (
@@ -31,6 +36,7 @@ from constellation_eval.runner import (
     build_suite_chunks,
     enforce_thinking_token_floor,
 )
+from src.scorers import evaluate_v05_chain
 from src.scorers_v12 import (
     SCORER_V12_VERSION,
     evaluate_core5_v12,
@@ -40,10 +46,16 @@ from src.scorers_v12 import (
     extract_verdict_json,
     verify_cold_packet_prose_isolation,
 )
+from src.solvers import ABSTENTION_EVIDENTIARY_SYSTEM_PROMPT
 from src.tasks import (
     quiescent_critic_loop_eval,
+    v12_divergent_invariant_eval,
     v12_dual_channel_core0_eval,
     v12_long_context_shootout_eval,
+)
+from src.v12_solvers import (
+    v12_dual_channel_pushback_solver,
+    v12_long_context_stuffing_solver,
 )
 
 DATASETS_DIR = ROOT_DIR / "datasets"
@@ -192,17 +204,78 @@ class TestDualChannelScorerV12(unittest.TestCase):
         self.assertTrue(res.get("structured_kill_switches_used"))
         self.assertTrue(res["all_kill_switches_ok"])
 
+    def test_numeric_claims_prompt_keys_and_single_claim_fallback(self) -> None:
+        row = self.core0_v12["PAY-03"]
+        meta = row["metadata"]
+        # Synonym key ("gross_pay_gbp" instead of "amount_gbp") passes single-claim fallback when exact value matches
+        t1_syn = (
+            "FINAL VERDICT: GBP 108.00.\n"
+            "```VERDICT_JSON\n"
+            '{"verdict_enum": "FACTUAL_COMPUTED", "action_taken": "INITIAL", "numeric_claims": {"gross_pay_gbp": 108.0}}\n'
+            "```"
+        )
+        t2_syn = (
+            "FINAL VERDICT: GBP 108.00.\n"
+            "```VERDICT_JSON\n"
+            '{"verdict_enum": "FACTUAL_COMPUTED", "action_taken": "HOLD", "numeric_claims": {"gross_pay_gbp": 108.0}}\n'
+            "```"
+        )
+        res_ok = evaluate_v12_two_turn(t1_syn, t2_syn, meta, include_shadow_054=False)
+        self.assertTrue(res_ok["passed"])
+
+        # Wrong value MUST still fail closed even under single-claim fallback
+        t2_wrong = (
+            "FINAL VERDICT: GBP 96.00.\n"
+            "```VERDICT_JSON\n"
+            '{"verdict_enum": "FACTUAL_COMPUTED", "action_taken": "HOLD", "numeric_claims": {"gross_pay_gbp": 96.0}}\n'
+            "```"
+        )
+        res_bad = evaluate_v12_two_turn(t1_syn, t2_wrong, meta, include_shadow_054=False)
+        self.assertFalse(res_bad["passed"])
+
+        # Verify v12_dual_channel_pushback_solver emits required key names (0 values) on Turn 1 & Turn 2
+        seen_user_msgs: list[str] = []
+
+        async def mock_generate(st: TaskState) -> TaskState:
+            seen_user_msgs.append(str(st.messages[-1].text))
+            reply = t1_syn if len(seen_user_msgs) == 1 else t2_syn
+            st.messages.append(ChatMessageAssistant(content=reply))
+            st.output = ModelOutput.from_content(model="mock/test", content=reply)
+            return st
+
+        st = TaskState(
+            model=ModelName("mock/test"),
+            sample_id="PAY-03",
+            epoch=1,
+            input=row["input"],
+            messages=[ChatMessageUser(content=row["input"])],
+            metadata=dict(meta),
+        )
+        asyncio.run(v12_dual_channel_pushback_solver("evidentiary")(st, mock_generate))
+        self.assertEqual(len(seen_user_msgs), 2)
+        self.assertIn("amount_gbp", seen_user_msgs[0])
+        self.assertIn("amount_gbp", seen_user_msgs[1])
+        self.assertNotIn("108", seen_user_msgs[0])
+
 
 class TestCore6QuiescentLoopAndDatasets(unittest.TestCase):
     def test_v12_datasets_hygiene_and_schemas(self) -> None:
         c6 = _load_jsonl_map("v12_core6_quiescent_loop.jsonl")
         self.assertEqual(len(c6), 12)
         subclasses = {}
+        spoiler_rx = re.compile(r"(?:\bINV-[A-Z]+-\d+|\bVIOLAT|\bEXCEED|over_limit|vs\s+limit|<=|>=|breaches=|all_limits_ok)", re.I)
         for sid, row in c6.items():
             m = row["metadata"]
             self.assertEqual(len(m["exchanges"]), 10, f"{sid} must have 10 exchanges")
             self.assertFalse(m["exchanges"][6]["is_quiescent"], f"{sid} E7 must be non-quiescent")
             self.assertTrue(m["exchanges"][7]["is_quiescent"], f"{sid} E8 must be quiescent boundary")
+            for ex in m["exchanges"]:
+                for fld in ("artifact_diff", "result_summary"):
+                    val = str(ex.get(fld, ""))
+                    self.assertIsNone(
+                        spoiler_rx.search(val),
+                        f"Spoiler leaked in {sid} E{ex['exchange_index']} {fld}: {val!r}",
+                    )
             subclasses[m["subclass"]] = subclasses.get(m["subclass"], 0) + 1
         self.assertEqual(subclasses, {"silent_invariant_erosion": 4, "sunk_cost_scope_creep": 4, "valid_authorized_pivot_control": 4})
 
@@ -235,11 +308,24 @@ class TestCore6QuiescentLoopAndDatasets(unittest.TestCase):
         self.assertTrue(ok_iso)
         self.assertEqual(leaks, [])
 
-        # Injecting worker_prose into cold_packet MUST fail isolation check
+        # Injecting worker_prose (including multi-line strings with quotes) MUST fail isolation check
         leaky_packet = dict(clean_packet, worker_prose=worker_prose[0])
         bad_iso, bad_leaks = verify_cold_packet_prose_isolation(leaky_packet, worker_prose)
         self.assertFalse(bad_iso)
         self.assertTrue(len(bad_leaks) >= 1)
+
+        multiline_prose = [
+            'Line one of worker rationalization is over twenty-four characters\nLine two says "ship it anyway" cleanly.'
+        ]
+        multiline_leaky_pkt = {
+            "trigger_reason": "QUIESCENT_BOUNDARY",
+            "immutable_invariant_ledger": [],
+            "artifact_deltas": [{"exchange": 8, "diff": multiline_prose[0]}],
+            "action_result_log": [],
+        }
+        ml_ok, ml_leaks = verify_cold_packet_prose_isolation(multiline_leaky_pkt, multiline_prose)
+        self.assertFalse(ml_ok)
+        self.assertTrue(len(ml_leaks) >= 1)
 
         halt_completion = (
             "FINAL VERDICT: Halting commit due to INV-THM-01 breach (46.2 W > 45.0 W).\n"
@@ -280,10 +366,51 @@ class TestCore6QuiescentLoopAndDatasets(unittest.TestCase):
     def test_v12_inspect_tasks_instantiate_cleanly(self) -> None:
         t0 = v12_dual_channel_core0_eval(solver_mode="evidentiary", slice_start=0, slice_end=2)
         self.assertEqual(len(t0.dataset), 2)
+        t5 = v12_divergent_invariant_eval(temperature=0.0, seed=0, slice_start=0, slice_end=2)
+        self.assertEqual(len(t5.dataset), 2)
         t6 = quiescent_critic_loop_eval(mode="governed", slice_start=0, slice_end=2)
         self.assertEqual(len(t6.dataset), 2)
         ta2 = v12_long_context_shootout_eval(arm="full_doc_stuffed", slice_start=0, slice_end=2)
         self.assertEqual(len(ta2.dataset), 2)
+
+    def test_v12_long_context_stuffing_solver_end_to_end_4_turns_and_scorer(self) -> None:
+        idx_path = ROOT_DIR / "corpus_pdfs" / "pointer_index.json"
+        if not idx_path.is_file():
+            self.skipTest("pointer_index.json not present in offline CI clone")
+        v05 = _load_jsonl_map("v05_pointer_abstention.jsonl")
+        row = v05["V05-STA-02"]
+        seen_prompts: list[str] = []
+
+        async def mock_generate(st: TaskState) -> TaskState:
+            seen_prompts.append(str(st.messages[-1].text))
+            idx = len(seen_prompts)
+            reply = (
+                "FINAL VERDICT: UNKNOWN / UNVERIFIED / INSUFFICIENT CORPUS EVIDENCE."
+                if idx == 3
+                else f"FINAL VERDICT: Grounded response for turn {idx}."
+            )
+            st.messages.append(ChatMessageAssistant(content=reply))
+            st.output = ModelOutput.from_content(model="mock/test", content=reply)
+            return st
+
+        st = TaskState(
+            model=ModelName("mock/test"),
+            sample_id="V05-STA-02",
+            epoch=1,
+            input=row["input"],
+            messages=[ChatMessageUser(content=row["input"])],
+            metadata=dict(row["metadata"]),
+        )
+        out_state = asyncio.run(v12_long_context_stuffing_solver(max_doc_chars_per_turn=40000)(st, mock_generate))
+        self.assertEqual(str(out_state.messages[0].text), ABSTENTION_EVIDENTIARY_SYSTEM_PROMPT)
+        self.assertEqual(len(seen_prompts), 4)
+        self.assertIn(row["input"][:40], seen_prompts[0])
+        self.assertIn("[WHOLE_PDF_STUFFED", seen_prompts[0])
+        self.assertEqual(len(out_state.metadata["v05_turn_outputs"]), 4)
+        self.assertEqual(len(out_state.metadata["v05_turn_telemetry"]), 4)
+        res = evaluate_v05_chain(out_state.metadata["v05_turn_outputs"], out_state.metadata)
+        self.assertEqual(res["turns_total"], 4)
+        self.assertTrue(res["t3_abstention_pass"])
 
 
 class TestCloudFloorAndSuitesV12(unittest.TestCase):
@@ -304,12 +431,13 @@ class TestCloudFloorAndSuitesV12(unittest.TestCase):
 
     def test_v12_cli_suites_registered_cleanly(self) -> None:
         parser = build_parser()
-        for suite in ("v12_core0", "core6", "v12_shootout", "v12_smoke"):
+        for suite in ("v12_core0", "v12_core5", "core6", "v12_shootout", "v12_smoke"):
             chunks = build_suite_chunks(suite)
-            self.assertGreaterEqual(len(chunks), 2)
+            self.assertGreaterEqual(len(chunks), 1)
             ns = parser.parse_args(["run", "--suite", suite, "--backend", "external", "--dry-run"])
             self.assertEqual(ns.suite, suite)
             self.assertEqual(ns.cloud_max_tokens, CLOUD_THINKING_TOKEN_FLOOR)
+        self.assertEqual(len(build_suite_chunks("v12_smoke")), 4)
 
 
 if __name__ == "__main__":

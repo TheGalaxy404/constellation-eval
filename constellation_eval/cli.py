@@ -246,6 +246,7 @@ def build_parser() -> argparse.ArgumentParser:
             "core0",
             "pack",
             "v12_core0",
+            "v12_core5",
             "core6",
             "v12_shootout",
             "v12_smoke",

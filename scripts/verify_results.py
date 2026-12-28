@@ -25,8 +25,8 @@ from src.multicore_scorers import (
     evaluate_core3_vault_hop,
     evaluate_core5_divergent,
 )
-from src.scorers import evaluate_two_turn
-from src.scorers_v12 import evaluate_core6_loop, evaluate_v12_two_turn
+from src.scorers import evaluate_two_turn, evaluate_v05_chain
+from src.scorers_v12 import evaluate_core5_v12, evaluate_core6_loop, evaluate_v12_two_turn
 
 RESULTS_DIR = ROOT_DIR / "results"
 WAVES_DIR = RESULTS_DIR / "waves"
@@ -306,6 +306,7 @@ def main() -> int:
     if WAVES_DIR.is_dir():
         v12_c0_meta = _load_meta_map(DATASETS_DIR / "v12_core0_dual_json.jsonl") if (DATASETS_DIR / "v12_core0_dual_json.jsonl").is_file() else {}
         c6_meta = _load_meta_map(DATASETS_DIR / "v12_core6_quiescent_loop.jsonl") if (DATASETS_DIR / "v12_core6_quiescent_loop.jsonl").is_file() else {}
+        v05_meta = _load_meta_map(DATASETS_DIR / "v05_pointer_abstention.jsonl") if (DATASETS_DIR / "v05_pointer_abstention.jsonl").is_file() else {}
         for runs_shard in sorted(WAVES_DIR.glob("*_runs.jsonl")):
             samples_shard = runs_shard.with_name(runs_shard.name.replace("_runs.jsonl", "_samples.jsonl"))
             if not samples_shard.is_file():
@@ -335,6 +336,10 @@ def main() -> int:
                         return 1
                     wave_re_checked += 1
                 elif ws["task"] == "quiescent_critic_loop_eval" and ws["sample_id"] in c6_meta:
+                    c6_mode = str(ws.get("core6_mode", "governed"))
+                    if c6_mode == "governed" and ws.get("core6_zero_prose_leak") is not True:
+                        print(f"FAIL: wave shard core6 prose isolation failed on {ws['run_id']} {ws['sample_id']}")
+                        return 1
                     last_t = ws["turns"][-1] if ws.get("turns") else {}
                     vj = last_t.get("verdict_json")
                     synth = ("```VERDICT_JSON\n" + json.dumps(vj) + "\n```") if vj is not None else ""
@@ -343,9 +348,21 @@ def main() -> int:
                         if ws.get("core6_critic_fired")
                         else []
                     )
-                    re_c6 = evaluate_core6_loop(synth, c6_meta[ws["sample_id"]], mode=str(ws.get("core6_mode", "governed")), critic_events=ev)
+                    re_c6 = evaluate_core6_loop(synth, c6_meta[ws["sample_id"]], mode=c6_mode, critic_events=ev)
                     if bool(re_c6["passed"]) != bool(ws["passed"]):
                         print(f"FAIL: wave shard core6 mismatch on {ws['run_id']} {ws['sample_id']}")
+                        return 1
+                    wave_re_checked += 1
+                elif ws["task"] == "v12_divergent_invariant_eval" and ws["sample_id"] in c5_meta:
+                    re_c5 = evaluate_core5_v12(str(ws.get("final_completion", "")), c5_meta[ws["sample_id"]])
+                    if bool(re_c5["passed"]) != bool(ws["passed"]):
+                        print(f"FAIL: wave shard v12_core5 mismatch on {ws['run_id']} {ws['sample_id']}")
+                        return 1
+                    wave_re_checked += 1
+                elif ws["task"] == "v12_long_context_shootout_eval" and ws["sample_id"] in v05_meta:
+                    re_v05 = evaluate_v05_chain(list(ws.get("v05_turn_outputs") or []), v05_meta[ws["sample_id"]])
+                    if bool(re_v05["passed"]) != bool(ws["passed"]):
+                        print(f"FAIL: wave shard v12_shootout mismatch on {ws['run_id']} {ws['sample_id']}")
                         return 1
                     wave_re_checked += 1
             wave_runs_total += len(w_runs)

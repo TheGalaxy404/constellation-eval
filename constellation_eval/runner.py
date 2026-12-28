@@ -155,6 +155,10 @@ def build_suite_chunks(suite: str) -> list[ChunkSpec]:
             ChunkSpec("CORE6-PASSTHROUGH", "src/tasks.py@quiescent_critic_loop_eval", ("mode=passthrough",), 12288, 6144),
             ChunkSpec("CORE6-GOVERNED-CRITIC", "src/tasks.py@quiescent_critic_loop_eval", ("mode=governed",), 12288, 6144),
         ]
+    if key == "v12_core5":
+        return [
+            ChunkSpec("V12-CORE5-T0-S0", "src/tasks.py@v12_divergent_invariant_eval", ("temperature=0.0", "seed=0", "slice_start=0", "slice_end=12"), 10240, 8192),
+        ]
     if key == "v12_shootout":
         return [
             ChunkSpec("V12-A2-FULL-DOC-STUFFED", "src/tasks.py@v12_long_context_shootout_eval", ("arm=full_doc_stuffed",), 12288, 6144),
@@ -163,7 +167,9 @@ def build_suite_chunks(suite: str) -> list[ChunkSpec]:
     if key == "v12_smoke":
         return [
             ChunkSpec("V12-SMOKE-CORE0-DUAL", "src/tasks.py@v12_dual_channel_core0_eval", ("solver_mode=evidentiary", "slice_start=0", "slice_end=1"), 8192, 6144),
+            ChunkSpec("V12-SMOKE-CORE5-V12", "src/tasks.py@v12_divergent_invariant_eval", ("temperature=0.0", "seed=0", "slice_start=0", "slice_end=1"), 10240, 8192),
             ChunkSpec("V12-SMOKE-CORE6-GOV", "src/tasks.py@quiescent_critic_loop_eval", ("mode=governed", "slice_start=0", "slice_end=1"), 12288, 6144),
+            ChunkSpec("V12-SMOKE-A2-STUFFED", "src/tasks.py@v12_long_context_shootout_eval", ("arm=full_doc_stuffed", "slice_start=0", "slice_end=1"), 12288, 6144),
         ]
     if key == "smoke":
         return [
@@ -239,7 +245,7 @@ def build_suite_chunks(suite: str) -> list[ChunkSpec]:
         )
     raise ValueError(
         f"Unsupported suite {suite!r}; expected one of: smoke, baseline, stage2, core0, pack, "
-        "v12_core0, core6, v12_shootout, v12_smoke, core1, core2, core3, core4, core5"
+        "v12_core0, v12_core5, core6, v12_shootout, v12_smoke, core1, core2, core3, core4, core5"
     )
 
 
