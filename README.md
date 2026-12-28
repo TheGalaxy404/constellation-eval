@@ -10,6 +10,8 @@
 
 Every headline number below is backed by tracked per-run and per-sample JSONL receipts in [`results/`](results/README.md) (`100` sealed runs, `1,265` samples) that anyone can verify and re-score offline in under a second via `python -B scripts/verify_results.py`.
 
+> **Want the short, jargon-free version first?** Read the plain-English scorecard in **[`results/SUMMARY.md`](results/SUMMARY.md)** (no commit hashes or raw JSON).
+
 ---
 
 ## Headline Results Snapshot (`Gemma 4 26B A4B QAT`, 16 GB Local GPU)
