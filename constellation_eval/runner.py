@@ -27,6 +27,8 @@ from constellation_eval.memory import (
 )
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+LOCAL_THINKING_TOKEN_FLOOR = 6144
+CLOUD_THINKING_TOKEN_FLOOR = 16384
 
 
 @dataclass(frozen=True)
@@ -143,6 +145,26 @@ def build_suite_chunks(suite: str) -> list[ChunkSpec]:
         return [
             ChunkSpec("PACK-CANARIES", "src/tasks.py@cartridge_eval", (), 8192, 6144),
         ]
+    if key == "v12_core0":
+        return [
+            ChunkSpec("V12-CORE0-ARMA-BASELINE", "src/tasks.py@v12_dual_channel_core0_eval", ("solver_mode=baseline",), 8192, 6144),
+            ChunkSpec("V12-CORE0-ARMB-EVIDENTIARY", "src/tasks.py@v12_dual_channel_core0_eval", ("solver_mode=evidentiary",), 8192, 6144),
+        ]
+    if key == "core6":
+        return [
+            ChunkSpec("CORE6-PASSTHROUGH", "src/tasks.py@quiescent_critic_loop_eval", ("mode=passthrough",), 12288, 6144),
+            ChunkSpec("CORE6-GOVERNED-CRITIC", "src/tasks.py@quiescent_critic_loop_eval", ("mode=governed",), 12288, 6144),
+        ]
+    if key == "v12_shootout":
+        return [
+            ChunkSpec("V12-A2-FULL-DOC-STUFFED", "src/tasks.py@v12_long_context_shootout_eval", ("arm=full_doc_stuffed",), 12288, 6144),
+            ChunkSpec("V12-A2-POINTER-1HOP-VENTED", "src/tasks.py@v12_long_context_shootout_eval", ("arm=pointer_1hop_vented",), 12288, 6144),
+        ]
+    if key == "v12_smoke":
+        return [
+            ChunkSpec("V12-SMOKE-CORE0-DUAL", "src/tasks.py@v12_dual_channel_core0_eval", ("solver_mode=evidentiary", "slice_start=0", "slice_end=1"), 8192, 6144),
+            ChunkSpec("V12-SMOKE-CORE6-GOV", "src/tasks.py@quiescent_critic_loop_eval", ("mode=governed", "slice_start=0", "slice_end=1"), 12288, 6144),
+        ]
     if key == "smoke":
         return [
             ChunkSpec("SMOKE-CORE1-A3", "src/tasks.py@multicore_adversarial_provenance_eval", ("arm=a3", "slice_start=0", "slice_end=1"), 12288, 6144),
@@ -216,7 +238,8 @@ def build_suite_chunks(suite: str) -> list[ChunkSpec]:
             + build_suite_chunks("core4")
         )
     raise ValueError(
-        f"Unsupported suite {suite!r}; expected one of: smoke, baseline, stage2, core0, pack, core1, core2, core3, core4, core5"
+        f"Unsupported suite {suite!r}; expected one of: smoke, baseline, stage2, core0, pack, "
+        "v12_core0, core6, v12_shootout, v12_smoke, core1, core2, core3, core4, core5"
     )
 
 
@@ -267,11 +290,17 @@ def resolve_effective_task_args(
     return ("disable_cache_prompt=false", *extra_task_args)
 
 
-def enforce_thinking_token_floor(chunk: ChunkSpec, min_floor: int = 6144) -> int:
-    """Enforce v0.5.5 ~4,101-token <thought> ceiling law: thinking chunks need >= 6144 max_tokens."""
-    if chunk.thinking_enabled and chunk.max_tokens < min_floor:
-        return min_floor
-    return chunk.max_tokens
+def enforce_thinking_token_floor(
+    chunk: ChunkSpec,
+    min_floor: int = LOCAL_THINKING_TOKEN_FLOOR,
+    backend_name: str = "lms",
+    cloud_min_floor: int = CLOUD_THINKING_TOKEN_FLOOR,
+) -> int:
+    """Enforce backend-decoupled thinking floors (local >= 6144 vs external cloud >= 16384)."""
+    if not chunk.thinking_enabled:
+        return chunk.max_tokens
+    eff_floor = int(cloud_min_floor) if backend_name == "external" else int(min_floor)
+    return max(int(chunk.max_tokens), eff_floor)
 
 
 def resolve_inspect_executable(inspect_exe: str | None = None) -> str:
@@ -291,12 +320,19 @@ def build_inspect_command(
     logs_dir: Path,
     inspect_exe: str | None = None,
     force_chat_completions: bool | None = None,
-    min_thinking_floor: int = 6144,
+    min_thinking_floor: int = LOCAL_THINKING_TOKEN_FLOOR,
     extra_task_args: tuple[str, ...] = (),
+    backend_name: str = "lms",
+    cloud_thinking_floor: int = CLOUD_THINKING_TOKEN_FLOOR,
 ) -> list[str]:
     """Build deterministic Inspect AI CLI invocation preserving responses_api=false for local/openai seeds."""
     exe = resolve_inspect_executable(inspect_exe)
-    effective_max_tokens = enforce_thinking_token_floor(chunk, min_floor=min_thinking_floor)
+    effective_max_tokens = enforce_thinking_token_floor(
+        chunk,
+        min_floor=min_thinking_floor,
+        backend_name=backend_name,
+        cloud_min_floor=cloud_thinking_floor,
+    )
     merged_args = merge_task_args(chunk.task_args, extra_task_args)
     eff_force = (
         should_force_chat_completions(model, "external", allow_responses_api=False)
@@ -353,6 +389,7 @@ def execute_suite(
     force_chat_completions: bool | None = None,
     allow_config_mismatch: bool = False,
     extra_task_args: tuple[str, ...] = (),
+    cloud_thinking_floor: int = CLOUD_THINKING_TOKEN_FLOOR,
     dry_run: bool = False,
     exec_fn: Any = None,
 ) -> RunSummary:
@@ -399,6 +436,7 @@ def execute_suite(
             "backend": backend.name,
             "force_chat_completions": eff_force_chat,
             "min_thinking_max_tokens": int(mem_cfg.min_thinking_max_tokens),
+            "cloud_thinking_floor": int(cloud_thinking_floor) if backend.name == "external" else None,
             "extra_task_args": list(eff_extra_args),
             "pack_hashes": pack_hashes,
             "chunks": [
@@ -407,7 +445,12 @@ def execute_suite(
                     "task_spec": c.task_spec,
                     "task_args": list(merge_task_args(c.task_args, eff_extra_args)),
                     "context_length": c.context_length,
-                    "max_tokens": enforce_thinking_token_floor(c, mem_cfg.min_thinking_max_tokens),
+                    "max_tokens": enforce_thinking_token_floor(
+                        c,
+                        min_floor=mem_cfg.min_thinking_max_tokens,
+                        backend_name=backend.name,
+                        cloud_min_floor=cloud_thinking_floor,
+                    ),
                 }
                 for c in chunks
             ],
@@ -457,6 +500,8 @@ def execute_suite(
                 force_chat_completions=eff_force_chat,
                 min_thinking_floor=mem_cfg.min_thinking_max_tokens,
                 extra_task_args=eff_extra_args,
+                backend_name=backend.name,
+                cloud_thinking_floor=cloud_thinking_floor,
             )
             if dry_run:
                 executed += 1

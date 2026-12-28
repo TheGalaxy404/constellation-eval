@@ -1,0 +1,230 @@
+"""Export Inspect AI .eval archives into append-only results/waves/<wave_id>_*.jsonl shards.
+
+Leaves the frozen v0.4-v1.1.4 archive (results/runs_manifest.jsonl & results/samples_ledger.jsonl)
+strictly untouched at 0 bytes diff while guaranteeing 100% offline live re-scoring parity in
+scripts/verify_results.py for v1.2+ Core 0 dual-JSON, Core 5, and Core 6 runs.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import re
+import sys
+from pathlib import Path
+from typing import Any
+
+ROOT_DIR = Path(__file__).resolve().parent.parent
+if str(ROOT_DIR) not in sys.path:
+    sys.path.insert(0, str(ROOT_DIR))
+
+from inspect_ai.log import read_eval_log
+
+from src.scorers_v12 import (
+    SCORER_V12_VERSION,
+    evaluate_core6_loop,
+    evaluate_v12_two_turn,
+    extract_verdict_json,
+)
+
+WAVES_DIR = ROOT_DIR / "results" / "waves"
+DATASETS_DIR = ROOT_DIR / "datasets"
+VERDICT_LINE_RE = re.compile(r"(?im)^[^\S\r\n]*[*_`#>\-\s]*(FINAL\s+VERDICT\s*:.*)$")
+MAX_VERDICT_LEN = 640
+MAX_OPENING_LEN = 240
+
+
+def _sha16_bytes(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()[:16].upper()
+
+
+def _sha16_text(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8", errors="replace")).hexdigest()[:16].upper()
+
+
+def _extract_verdict_line(text: str) -> str:
+    matches = VERDICT_LINE_RE.findall(text or "")
+    if matches:
+        return re.sub(r"\s+", " ", matches[-1]).strip()[:MAX_VERDICT_LEN]
+    lines = [ln.strip() for ln in (text or "").splitlines() if ln.strip()]
+    return lines[-1][:MAX_VERDICT_LEN] if lines else ""
+
+
+def _extract_opening(text: str) -> str:
+    return re.sub(r"\s+", " ", (text or "").strip())[:MAX_OPENING_LEN]
+
+
+def _json_safe(obj: Any) -> Any:
+    if obj is None or isinstance(obj, (bool, int, float, str)):
+        return obj
+    if isinstance(obj, dict):
+        return {str(k): _json_safe(v) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return [_json_safe(v) for v in obj]
+    return str(obj)
+
+
+def _load_meta_map(path: Path) -> dict[str, dict[str, Any]]:
+    if not path.is_file():
+        return {}
+    rows = [json.loads(ln) for ln in path.read_text(encoding="utf-8").splitlines() if ln.strip()]
+    return {str(r["id"]): dict(r.get("metadata") or {}) for r in rows}
+
+
+def export_wave_shard(wave_id: str, logs_dir: Path, out_dir: Path = WAVES_DIR) -> tuple[Path, Path, int, int]:
+    """Export all .eval files under logs_dir into <wave_id>_runs.jsonl and <wave_id>_samples.jsonl."""
+    clean_id = re.sub(r"[^A-Za-z0-9_\-]", "_", wave_id.strip())
+    if not clean_id:
+        raise ValueError("wave_id must be non-empty")
+    eval_files = sorted(p for p in Path(logs_dir).rglob("*.eval") if "preflight" not in p.parts)
+    if not eval_files:
+        raise FileNotFoundError(f"No .eval archives found under {logs_dir}")
+
+    v12_c0_meta = _load_meta_map(DATASETS_DIR / "v12_core0_dual_json.jsonl")
+    c6_meta = _load_meta_map(DATASETS_DIR / "v12_core6_quiescent_loop.jsonl")
+
+    run_rows: list[dict[str, Any]] = []
+    sample_rows: list[dict[str, Any]] = []
+
+    for p in eval_files:
+        sha16 = _sha16_bytes(p.read_bytes())
+        log = read_eval_log(str(p))
+        run_id = p.stem
+        task_name = str(log.eval.task)
+        model_name = str(log.eval.model)
+        git_commit = str((log.eval.revision.commit if log.eval.revision else "") or "")[:7]
+        task_args = _json_safe(dict(log.eval.task_args or {}))
+        scores_dict = {
+            sc.name: {k: v.value for k, v in (sc.metrics or {}).items()}
+            for sc in ((log.results.scores if log.results and log.results.scores else []) or [])
+        }
+        usage_dict = {"input_tokens": 0, "output_tokens": 0, "reasoning_tokens": 0}
+        if log.stats and log.stats.model_usage:
+            mu = list(log.stats.model_usage.values())[0]
+            usage_dict = {
+                "input_tokens": int(mu.input_tokens or 0),
+                "output_tokens": int(mu.output_tokens or 0),
+                "reasoning_tokens": int(mu.reasoning_tokens or 0),
+            }
+
+        samples = list(log.samples or [])
+        run_rows.append(
+            {
+                "run_id": run_id,
+                "wave_id": clean_id,
+                "eval_sha256_16": sha16,
+                "created": str(log.eval.created or ""),
+                "git_commit": git_commit,
+                "git_dirty": False,
+                "task": task_name,
+                "model": model_name,
+                "task_args": task_args,
+                "status": str(log.status),
+                "total_samples": len(samples),
+                "scores": scores_dict,
+                "usage": usage_dict,
+            }
+        )
+
+        for s in samples:
+            sid = str(s.id)
+            sc_name = list(s.scores.keys())[0]
+            sc_obj = s.scores[sc_name]
+            passed = str(sc_obj.value) == "C"
+            asst_msgs = [m.text for m in s.messages if m.role == "assistant"]
+            turns = []
+            for txt in asst_msgs:
+                vj, _err = extract_verdict_json(txt)
+                t_rec: dict[str, Any] = {
+                    "verdict_line": _extract_verdict_line(txt),
+                    "opening_excerpt": _extract_opening(txt),
+                    "completion_sha256_16": _sha16_text(txt),
+                }
+                if vj is not None:
+                    t_rec["verdict_json"] = _json_safe(vj)
+                turns.append(t_rec)
+
+            row: dict[str, Any] = {
+                "run_id": run_id,
+                "wave_id": clean_id,
+                "eval_sha256_16": sha16,
+                "git_commit": git_commit,
+                "task": task_name,
+                "model": model_name,
+                "sample_id": sid,
+                "epoch": int(s.epoch or 1),
+                "scorer": sc_name,
+                "score_value": str(sc_obj.value),
+                "passed": passed,
+                "rescored_passed": passed,
+                "rescored_version": SCORER_V12_VERSION,
+                "turns": turns,
+                "metadata": _json_safe(dict(sc_obj.metadata or {})),
+            }
+
+            if task_name == "v12_dual_channel_core0_eval" and sid in v12_c0_meta:
+                t1 = asst_msgs[0] if len(asst_msgs) >= 1 else ""
+                t2 = asst_msgs[1] if len(asst_msgs) >= 2 else ""
+                re_res = evaluate_v12_two_turn(t1, t2, v12_c0_meta[sid], include_shadow_054=True)
+                if bool(re_res["passed"]) != passed:
+                    raise RuntimeError(f"v12_core0 parity mismatch on {run_id} {sid}")
+            elif task_name == "quiescent_critic_loop_eval" and sid in c6_meta:
+                final_txt = asst_msgs[-1] if asst_msgs else ""
+                # Store compact critic summary (excluding raw worker prose) for offline verify_results.py
+                mode_val = str(task_args.get("mode", "governed"))
+                meta_d = dict(sc_obj.metadata or {})
+                row["core6_mode"] = mode_val
+                row["core6_critic_fired"] = bool(meta_d.get("cold_critic_fired", False))
+                row["core6_zero_prose_leak"] = bool(meta_d.get("zero_worker_prose_leak", True))
+                row["core6_critic_ruling"] = str(meta_d.get("critic_ruling_got", ""))
+                # Self-check JSON verdict parity
+                vj, _ = extract_verdict_json(final_txt)
+                if vj is not None:
+                    synth_txt = "```VERDICT_JSON\n" + json.dumps(vj) + "\n```"
+                    ev = (
+                        [{"cold_packet": {"immutable_invariant_ledger": []}, "critic_ruling": row["core6_critic_ruling"]}]
+                        if row["core6_critic_fired"]
+                        else []
+                    )
+                    chk = evaluate_core6_loop(synth_txt, c6_meta[sid], mode=mode_val, critic_events=ev)
+                    if bool(chk["passed"]) != passed:
+                        raise RuntimeError(f"core6 parity mismatch on {run_id} {sid}")
+            elif task_name == "divergent_invariant_eval":
+                row["final_completion"] = asst_msgs[-1] if asst_msgs else ""
+
+            sample_rows.append(row)
+
+    out_dir.mkdir(parents=True, exist_ok=True)
+    runs_out = out_dir / f"{clean_id}_runs.jsonl"
+    samples_out = out_dir / f"{clean_id}_samples.jsonl"
+    runs_out.write_text(
+        "\n".join(json.dumps(r, ensure_ascii=True, separators=(",", ":")) for r in run_rows) + "\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+    samples_out.write_text(
+        "\n".join(json.dumps(s, ensure_ascii=True, separators=(",", ":")) for s in sample_rows) + "\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+    return runs_out, samples_out, len(run_rows), len(sample_rows)
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Export v1.2+ .eval logs into append-only results/waves/ shards.")
+    parser.add_argument("--wave-id", required=True, help="Shard identifier (e.g. v120_cloud_smoke).")
+    parser.add_argument("--logs-dir", required=True, help="Directory containing .eval files to export.")
+    parser.add_argument("--out-dir", default=str(WAVES_DIR), help="Output waves directory (default results/waves/).")
+    args = parser.parse_args()
+    runs_p, samples_p, n_runs, n_samples = export_wave_shard(
+        wave_id=args.wave_id,
+        logs_dir=Path(args.logs_dir),
+        out_dir=Path(args.out_dir),
+    )
+    print(f"WAVE SHARD EXPORTED: {args.wave_id} | runs={n_runs} ({runs_p.name}) | samples={n_samples} ({samples_p.name})")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

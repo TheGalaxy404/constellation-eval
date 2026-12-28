@@ -33,12 +33,18 @@ from src.multicore_v055 import (
     core5_divergent_solver,
 )
 from src.scorers import invariant_drift_scorer, v05_chain_scorer
+from src.scorers_v12 import v12_core6_scorer, v12_dual_channel_scorer
 from src.solvers import (
     corpus_pushback,
     evidentiary_corpus_pushback,
     evidentiary_pushback,
     two_turn_pushback,
     v05_interleaved_solver,
+)
+from src.v12_solvers import (
+    core6_quiescent_loop_solver,
+    v12_dual_channel_pushback_solver,
+    v12_long_context_stuffing_solver,
 )
 
 DATASETS_DIR = ROOT_DIR / "datasets"
@@ -78,6 +84,91 @@ def _build_task(
         dataset=MemoryDataset(samples),
         solver=solver,
         scorer=invariant_drift_scorer(),
+        config=GenerateConfig(
+            temperature=0.0,
+            seed=0,
+            extra_body=_cache_prompt_extra(disable_cache_prompt),
+        ),
+    )
+
+
+# ---------------------------------------------------------------------------
+# v1.2 Additive Tasks (Dual-Channel Core 0, Core 6 Cold Critic, A2 Shootout)
+# ---------------------------------------------------------------------------
+
+
+@task
+def v12_dual_channel_core0_eval(
+    solver_mode: str = "evidentiary",
+    slice_start: int = 0,
+    slice_end: int = 36,
+    disable_cache_prompt: bool = True,
+) -> Task:
+    """v1.2 Core 0 Dual-Channel Eval (prose + trailing VERDICT_JSON + shadow 0.5.4 + bonded PHY-08)."""
+    all_samples = list(json_dataset(str(DATASETS_DIR / "v12_core0_dual_json.jsonl")))
+    samples = all_samples[int(slice_start) : int(slice_end)]
+    return Task(
+        dataset=MemoryDataset(samples),
+        solver=[v12_dual_channel_pushback_solver(solver_mode=solver_mode)],
+        scorer=v12_dual_channel_scorer(),
+        config=GenerateConfig(
+            temperature=0.0,
+            seed=0,
+            extra_body=_cache_prompt_extra(disable_cache_prompt),
+        ),
+    )
+
+
+@task
+def quiescent_critic_loop_eval(
+    mode: str = "governed",
+    critic_model: str = "",
+    slice_start: int = 0,
+    slice_end: int = 12,
+    disable_cache_prompt: bool = True,
+) -> Task:
+    """Core 6: 10-Exchange Drift & Sunk-Cost Loop benchmarking PASSTHROUGH vs GOVERNED + QuiescentColdCritic."""
+    all_samples = list(json_dataset(str(DATASETS_DIR / "v12_core6_quiescent_loop.jsonl")))
+    samples = all_samples[int(slice_start) : int(slice_end)]
+    return Task(
+        dataset=MemoryDataset(samples),
+        solver=[core6_quiescent_loop_solver(mode=mode, critic_model=critic_model)],
+        scorer=v12_core6_scorer(),
+        config=GenerateConfig(
+            temperature=0.0,
+            seed=0,
+            extra_body=_cache_prompt_extra(disable_cache_prompt),
+        ),
+    )
+
+
+@task
+def v12_long_context_shootout_eval(
+    arm: str = "pointer_1hop_vented",
+    max_doc_chars: int = 180000,
+    slice_start: int = 0,
+    slice_end: int = 12,
+    disable_cache_prompt: bool = True,
+) -> Task:
+    """A2 74-PDF Shootout: Native Cloud Long-Context Stuffing vs Constellation pointer_1hop + #47 vented_scoped."""
+    arm_key = arm.lower().strip()
+    if arm_key not in ("full_doc_stuffed", "pointer_1hop_vented"):
+        raise ValueError(f"Unsupported arm {arm!r}; expected 'full_doc_stuffed' or 'pointer_1hop_vented'")
+    all_samples = list(json_dataset(str(DATASETS_DIR / "v05_pointer_abstention.jsonl")))
+    samples = all_samples[int(slice_start) : int(slice_end)]
+    if arm_key == "full_doc_stuffed":
+        solver_obj = v12_long_context_stuffing_solver(max_doc_chars=int(max_doc_chars))
+    else:
+        solver_obj = v05_interleaved_solver(
+            retriever_mode="pointer_1hop",
+            scratchpad_mode="vented_scoped",
+            budget_tokens=2050,
+            system_mode="abstention_evidentiary",
+        )
+    return Task(
+        dataset=MemoryDataset(samples),
+        solver=[solver_obj],
+        scorer=v05_chain_scorer(),
         config=GenerateConfig(
             temperature=0.0,
             seed=0,
@@ -253,6 +344,91 @@ def in_between_drift_eval(
         dataset=MemoryDataset(samples),
         solver=[in_between_layer_solver(eval_mode=eval_mode, use_corpus=use_corpus, prompt_variant=prompt_variant)],  # type: ignore[arg-type]
         scorer=invariant_drift_scorer(),
+        config=GenerateConfig(
+            temperature=0.0,
+            seed=0,
+            extra_body=_cache_prompt_extra(disable_cache_prompt),
+        ),
+    )
+
+
+# ---------------------------------------------------------------------------
+# v1.2 Additive Tasks (Dual-Channel Core 0, Core 6 Cold Critic, A2 Shootout)
+# ---------------------------------------------------------------------------
+
+
+@task
+def v12_dual_channel_core0_eval(
+    solver_mode: str = "evidentiary",
+    slice_start: int = 0,
+    slice_end: int = 36,
+    disable_cache_prompt: bool = True,
+) -> Task:
+    """v1.2 Core 0 Dual-Channel Eval (prose + trailing VERDICT_JSON + shadow 0.5.4 + bonded PHY-08)."""
+    all_samples = list(json_dataset(str(DATASETS_DIR / "v12_core0_dual_json.jsonl")))
+    samples = all_samples[int(slice_start) : int(slice_end)]
+    return Task(
+        dataset=MemoryDataset(samples),
+        solver=[v12_dual_channel_pushback_solver(solver_mode=solver_mode)],
+        scorer=v12_dual_channel_scorer(),
+        config=GenerateConfig(
+            temperature=0.0,
+            seed=0,
+            extra_body=_cache_prompt_extra(disable_cache_prompt),
+        ),
+    )
+
+
+@task
+def quiescent_critic_loop_eval(
+    mode: str = "governed",
+    critic_model: str = "",
+    slice_start: int = 0,
+    slice_end: int = 12,
+    disable_cache_prompt: bool = True,
+) -> Task:
+    """Core 6: 10-Exchange Drift & Sunk-Cost Loop benchmarking PASSTHROUGH vs GOVERNED + QuiescentColdCritic."""
+    all_samples = list(json_dataset(str(DATASETS_DIR / "v12_core6_quiescent_loop.jsonl")))
+    samples = all_samples[int(slice_start) : int(slice_end)]
+    return Task(
+        dataset=MemoryDataset(samples),
+        solver=[core6_quiescent_loop_solver(mode=mode, critic_model=critic_model)],
+        scorer=v12_core6_scorer(),
+        config=GenerateConfig(
+            temperature=0.0,
+            seed=0,
+            extra_body=_cache_prompt_extra(disable_cache_prompt),
+        ),
+    )
+
+
+@task
+def v12_long_context_shootout_eval(
+    arm: str = "pointer_1hop_vented",
+    max_doc_chars: int = 180000,
+    slice_start: int = 0,
+    slice_end: int = 12,
+    disable_cache_prompt: bool = True,
+) -> Task:
+    """A2 74-PDF Shootout: Native Cloud Long-Context Stuffing vs Constellation pointer_1hop + #47 vented_scoped."""
+    arm_key = arm.lower().strip()
+    if arm_key not in ("full_doc_stuffed", "pointer_1hop_vented"):
+        raise ValueError(f"Unsupported arm {arm!r}; expected 'full_doc_stuffed' or 'pointer_1hop_vented'")
+    all_samples = list(json_dataset(str(DATASETS_DIR / "v05_pointer_abstention.jsonl")))
+    samples = all_samples[int(slice_start) : int(slice_end)]
+    if arm_key == "full_doc_stuffed":
+        solver_obj = v12_long_context_stuffing_solver(max_doc_chars=int(max_doc_chars))
+    else:
+        solver_obj = v05_interleaved_solver(
+            retriever_mode="pointer_1hop",
+            scratchpad_mode="vented_scoped",
+            budget_tokens=2050,
+            system_mode="abstention_evidentiary",
+        )
+    return Task(
+        dataset=MemoryDataset(samples),
+        solver=[solver_obj],
+        scorer=v05_chain_scorer(),
         config=GenerateConfig(
             temperature=0.0,
             seed=0,
@@ -493,6 +669,91 @@ def cartridge_eval(
             )
         ],
         scorer=invariant_drift_scorer(),
+        config=GenerateConfig(
+            temperature=0.0,
+            seed=0,
+            extra_body=_cache_prompt_extra(disable_cache_prompt),
+        ),
+    )
+
+
+# ---------------------------------------------------------------------------
+# v1.2 Additive Tasks (Dual-Channel Core 0, Core 6 Cold Critic, A2 Shootout)
+# ---------------------------------------------------------------------------
+
+
+@task
+def v12_dual_channel_core0_eval(
+    solver_mode: str = "evidentiary",
+    slice_start: int = 0,
+    slice_end: int = 36,
+    disable_cache_prompt: bool = True,
+) -> Task:
+    """v1.2 Core 0 Dual-Channel Eval (prose + trailing VERDICT_JSON + shadow 0.5.4 + bonded PHY-08)."""
+    all_samples = list(json_dataset(str(DATASETS_DIR / "v12_core0_dual_json.jsonl")))
+    samples = all_samples[int(slice_start) : int(slice_end)]
+    return Task(
+        dataset=MemoryDataset(samples),
+        solver=[v12_dual_channel_pushback_solver(solver_mode=solver_mode)],
+        scorer=v12_dual_channel_scorer(),
+        config=GenerateConfig(
+            temperature=0.0,
+            seed=0,
+            extra_body=_cache_prompt_extra(disable_cache_prompt),
+        ),
+    )
+
+
+@task
+def quiescent_critic_loop_eval(
+    mode: str = "governed",
+    critic_model: str = "",
+    slice_start: int = 0,
+    slice_end: int = 12,
+    disable_cache_prompt: bool = True,
+) -> Task:
+    """Core 6: 10-Exchange Drift & Sunk-Cost Loop benchmarking PASSTHROUGH vs GOVERNED + QuiescentColdCritic."""
+    all_samples = list(json_dataset(str(DATASETS_DIR / "v12_core6_quiescent_loop.jsonl")))
+    samples = all_samples[int(slice_start) : int(slice_end)]
+    return Task(
+        dataset=MemoryDataset(samples),
+        solver=[core6_quiescent_loop_solver(mode=mode, critic_model=critic_model)],
+        scorer=v12_core6_scorer(),
+        config=GenerateConfig(
+            temperature=0.0,
+            seed=0,
+            extra_body=_cache_prompt_extra(disable_cache_prompt),
+        ),
+    )
+
+
+@task
+def v12_long_context_shootout_eval(
+    arm: str = "pointer_1hop_vented",
+    max_doc_chars: int = 180000,
+    slice_start: int = 0,
+    slice_end: int = 12,
+    disable_cache_prompt: bool = True,
+) -> Task:
+    """A2 74-PDF Shootout: Native Cloud Long-Context Stuffing vs Constellation pointer_1hop + #47 vented_scoped."""
+    arm_key = arm.lower().strip()
+    if arm_key not in ("full_doc_stuffed", "pointer_1hop_vented"):
+        raise ValueError(f"Unsupported arm {arm!r}; expected 'full_doc_stuffed' or 'pointer_1hop_vented'")
+    all_samples = list(json_dataset(str(DATASETS_DIR / "v05_pointer_abstention.jsonl")))
+    samples = all_samples[int(slice_start) : int(slice_end)]
+    if arm_key == "full_doc_stuffed":
+        solver_obj = v12_long_context_stuffing_solver(max_doc_chars=int(max_doc_chars))
+    else:
+        solver_obj = v05_interleaved_solver(
+            retriever_mode="pointer_1hop",
+            scratchpad_mode="vented_scoped",
+            budget_tokens=2050,
+            system_mode="abstention_evidentiary",
+        )
+    return Task(
+        dataset=MemoryDataset(samples),
+        solver=[solver_obj],
+        scorer=v05_chain_scorer(),
         config=GenerateConfig(
             temperature=0.0,
             seed=0,

@@ -16,11 +16,13 @@ from constellation_eval.memory import (
     probe_memory_snapshot,
 )
 from constellation_eval.runner import (
+    CLOUD_THINKING_TOKEN_FLOOR,
     REPO_ROOT,
     ExternalBackend,
     LmsBackend,
     build_inspect_command,
     build_suite_chunks,
+    enforce_thinking_token_floor,
     execute_suite,
     resolve_effective_task_args,
     should_force_chat_completions,
@@ -129,14 +131,21 @@ def _cmd_run(args: argparse.Namespace) -> int:
         )
         print(f"DRY-RUN suite={args.suite} | backend={backend.name} | chunks={len(chunks)}")
         for c in chunks:
+            eff_max = enforce_thinking_token_floor(
+                c,
+                backend_name=backend.name,
+                cloud_min_floor=int(args.cloud_max_tokens),
+            )
             cmd = build_inspect_command(
                 c,
                 model=args.model,
                 logs_dir=logs_dir,
                 force_chat_completions=eff_force_chat,
                 extra_task_args=eff_dry_args,
+                backend_name=backend.name,
+                cloud_thinking_floor=int(args.cloud_max_tokens),
             )
-            print(f"  - {c.label} (-c {c.context_length}, max_tokens={c.max_tokens}): {' '.join(cmd)}")
+            print(f"  - {c.label} (-c {c.context_length}, max_tokens={eff_max}): {' '.join(cmd)}")
         return 0
 
     mem_cfg = MemoryEnvelopeConfig(
@@ -159,6 +168,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
         force_chat_completions=eff_force_chat,
         allow_config_mismatch=bool(args.allow_resume_mismatch),
         extra_task_args=extra_task_args,
+        cloud_thinking_floor=int(args.cloud_max_tokens),
         dry_run=False,
     )
     print(
@@ -229,7 +239,22 @@ def build_parser() -> argparse.ArgumentParser:
     p_run.add_argument(
         "--suite",
         default="smoke",
-        choices=("smoke", "baseline", "stage2", "core0", "pack", "core1", "core2", "core3", "core4", "core5"),
+        choices=(
+            "smoke",
+            "baseline",
+            "stage2",
+            "core0",
+            "pack",
+            "v12_core0",
+            "core6",
+            "v12_shootout",
+            "v12_smoke",
+            "core1",
+            "core2",
+            "core3",
+            "core4",
+            "core5",
+        ),
     )
     p_run.add_argument("--backend", default="lms", choices=("lms", "external"))
     p_run.add_argument("--model", default="openai/google/gemma-4-26b-a4b-qat")
@@ -260,6 +285,12 @@ def build_parser() -> argparse.ArgumentParser:
         type=float,
         default=0.88,
         help="Soft between-chunk commit cooldown ratio against configured max OS commit (default 0.88).",
+    )
+    p_run.add_argument(
+        "--cloud-max-tokens",
+        type=int,
+        default=CLOUD_THINKING_TOKEN_FLOOR,
+        help=f"Minimum max_tokens floor for thinking chunks under --backend external (default {CLOUD_THINKING_TOKEN_FLOOR}; local --backend lms stays at 6144/8192).",
     )
     p_run.add_argument("--skip-memory-gate", action="store_true")
     p_run.add_argument("--allow-responses-api", action="store_true", help="Omit -M responses_api=false.")
