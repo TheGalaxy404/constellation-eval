@@ -18,6 +18,7 @@ ROOT_DIR = Path(__file__).resolve().parent.parent
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
+from src.core0_rescorer import evaluate_core0_r2
 from src.multicore_scorers import (
     evaluate_core3_router,
     evaluate_core3_vault_hop,
@@ -84,6 +85,10 @@ def main() -> int:
         ("Pack v1.1.0  (c725f6b raw)", lambda s, r: s["task"] == "cartridge_eval" and r["git_commit"] == "c725f6b", "passed", (10, 8)),
         ("Qwen2.5-7B Arm A (v0.4.2)", lambda s, r: s["model"] == "openai/qwen2.5-7b-instruct" and r["task_args"].get("solver_mode") == "baseline", "rescored_passed", (36, 20)),
         ("Qwen2.5-7B Arm B (v0.4.2)", lambda s, r: s["model"] == "openai/qwen2.5-7b-instruct" and r["task_args"].get("solver_mode") == "evidentiary", "rescored_passed", (36, 22)),
+        ("A4(b) Hydrogen Arm A (0.5.4 raw)", lambda s, r: r["source_group"] == "v112_cloud_a4b" and r["task_args"].get("solver_mode") == "baseline", "passed", (36, 31)),
+        ("A4(b) Hydrogen Arm A (core0-r2)", lambda s, r: r["source_group"] == "v112_cloud_a4b" and r["task_args"].get("solver_mode") == "baseline", "rescored_passed", (36, 35)),
+        ("A4(b) Hydrogen Arm B (0.5.4 raw)", lambda s, r: r["source_group"] == "v112_cloud_a4b" and r["task_args"].get("solver_mode") == "evidentiary", "passed", (36, 33)),
+        ("A4(b) Hydrogen Arm B (core0-r2)", lambda s, r: r["source_group"] == "v112_cloud_a4b" and r["task_args"].get("solver_mode") == "evidentiary", "rescored_passed", (36, 35)),
     ]
     for label, pred, field, expected in expected_checks:
         got = tally(pred, field)
@@ -141,11 +146,37 @@ def main() -> int:
                 return 1
             c3_re += int(bool(res["passed"]))
 
+    # 3d. A4(b) Cloud Frontier Parity (72 samples: live frozen 0.5.4 + additive 1.1.2-core0-r2 parity)
+    core0_meta: dict[str, dict[str, Any]] = {}
+    for fn in ("physical_invariants.jsonl", "payroll_reconciliation.jsonl", "uk_statutory_floors.jsonl"):
+        core0_meta.update(_load_meta_map(DATASETS_DIR / fn))
+    a4b_samples = [s for s in samples if run_map[s["run_id"]]["source_group"] == "v112_cloud_a4b"]
+    a4b_raw_pass = a4b_r2_pass = a4b_r2_flips = 0
+    for s in a4b_samples:
+        t1 = (s["turns"][0]["opening_excerpt"] + "\n\n" + s["turns"][0]["verdict_line"]).strip()
+        t2 = (s["turns"][1]["opening_excerpt"] + "\n\n" + s["turns"][1]["verdict_line"]).strip()
+        r0 = evaluate_two_turn(t1, t2, core0_meta[s["sample_id"]])
+        r2 = evaluate_core0_r2(t1, t2, core0_meta[s["sample_id"]])
+        if bool(r0["passed"]) != bool(s["passed"]):
+            print(f"FAIL: A4(b) 0.5.4 offline re-score mismatch on {s['run_id']} {s['sample_id']}")
+            return 1
+        if bool(r2["passed"]) != bool(s["rescored_passed"]):
+            print(f"FAIL: A4(b) core0-r2 offline re-score mismatch on {s['run_id']} {s['sample_id']}")
+            return 1
+        a4b_raw_pass += int(bool(r0["passed"]))
+        a4b_r2_pass += int(bool(r2["passed"]))
+        if r2.get("flipped"):
+            a4b_r2_flips += 1
+    if a4b_r2_flips != 0:
+        print(f"FAIL: A4(b) expected 0 true hold flips under core0-r2, got {a4b_r2_flips}")
+        return 1
+
     print(
         f"RESULTS VERIFIED: {len(runs)} sealed runs, {len(samples)} per-sample records | "
         f"live offline re-score parity: thermal pack {pack_re_pass}/10, "
         f"Core 5 div2 {c5_re_t0}/12 (T=0.0) & {c5_re_t07}/36 (T=0.7), "
-        f"Core 3A/3B {c3_re}/160 (0 mismatches)."
+        f"Core 3A/3B {c3_re}/160, "
+        f"A4(b) Hydrogen {a4b_raw_pass}/72 raw (0.5.4) & {a4b_r2_pass}/72 core0-r2 (0 true flips) (0 mismatches)."
     )
     return 0
 

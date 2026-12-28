@@ -12,6 +12,7 @@ if str(ROOT_DIR) not in sys.path:
 
 from inspect_ai.log import read_eval_log
 
+from src.core0_rescorer import CORE0_RESCORER_VERSION, evaluate_core0_r2
 from src.pointer_router import SLICE_TEXT_VERSION
 from src.scorers import (
     SCORER_VERSION,
@@ -92,6 +93,7 @@ def summarize_logs(
     include_all_runs: bool = False,
     rescore: bool = False,
     diff_against_logged: bool = False,
+    use_core0_r2: bool = False,
 ) -> tuple[str, int, int]:
     """Read .eval files and build a Markdown table sorted by task name."""
     ds_meta = _load_dataset_metadata(DATASETS_DIR) if rescore else {}
@@ -315,7 +317,8 @@ def summarize_logs(
             if rescore and sample.id in ds_meta:
                 t1_text = sample.metadata.get("t1", "") if sample.metadata else ""
                 t2_text = sample.output.completion if sample.output else ""
-                meta = evaluate_two_turn(t1_text, t2_text, ds_meta[sample.id])
+                eval_fn = evaluate_core0_r2 if use_core0_r2 else evaluate_two_turn
+                meta = eval_fn(t1_text, t2_text, ds_meta[sample.id])
                 if diff_against_logged:
                     op = bool(logged_meta.get("passed", bool(logged_meta.get("t1_pass") and logged_meta.get("t2_pass"))))
                     np = bool(meta.get("passed"))
@@ -449,8 +452,9 @@ def summarize_logs(
             f"{_fmt_ratio(verdict_ok, verdict_tracked)} | {rtok_label} |"
         )
 
+    active_scorer_lbl = CORE0_RESCORER_VERSION if use_core0_r2 else SCORER_VERSION
     mode_banner = (
-        f"Scoring mode: `--rescore` active (`SCORER_VERSION = {SCORER_VERSION}`, `SLICE_TEXT_VERSION = {SLICE_TEXT_VERSION}`, active `pointer_index.json` `SHA256 = {active_index_sha}...`, live against current `.jsonl` specs)"
+        f"Scoring mode: `--rescore` active (`SCORER_VERSION = {active_scorer_lbl}`, `SLICE_TEXT_VERSION = {SLICE_TEXT_VERSION}`, active `pointer_index.json` `SHA256 = {active_index_sha}...`, live against current `.jsonl` specs)"
         if rescore
         else f"Scoring mode: `as-scored at run time` (`SLICE_TEXT_VERSION = {SLICE_TEXT_VERSION}`, active `pointer_index.json` `SHA256 = {active_index_sha}...`; pass `--rescore` for current scorer)"
     )
@@ -500,7 +504,7 @@ def summarize_logs(
         out_blocks.append("\n".join(ibl_header + ibl_triplet_rows))
     if diff_against_logged and rescore:
         diff_header = [
-            f"\n### Logged-vs-Rescored Verdict Diff (`SCORER_VERSION = {SCORER_VERSION}`, {len(diff_lines)} changed entry/entries)"
+            f"\n### Logged-vs-Rescored Verdict Diff (`SCORER_VERSION = {active_scorer_lbl}`, {len(diff_lines)} changed entry/entries)"
         ]
         out_blocks.append("\n".join(diff_header + (diff_lines or ["- `(0 changed verdicts)`"])))
     return "\n".join(out_blocks), len(log_files), len(selected_logs)
@@ -524,6 +528,11 @@ def main() -> int:
         action="store_true",
         help="When combined with --rescore, print every sample/turn whose pass/fail changed from the logged run.",
     )
+    parser.add_argument(
+        "--core0-r2",
+        action="store_true",
+        help="When combined with --rescore, apply additive 1.1.2-core0-r2 cross-family Core 0 rescoring.",
+    )
     args = parser.parse_args()
 
     table, total_files, shown_runs = summarize_logs(
@@ -531,6 +540,7 @@ def main() -> int:
         include_all_runs=args.all_runs,
         rescore=args.rescore,
         diff_against_logged=args.diff_against_logged,
+        use_core0_r2=args.core0_r2,
     )
     print(f"Scanned {total_files} log file(s); showing {shown_runs} run(s):\n")
     print(table)
