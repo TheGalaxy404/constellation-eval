@@ -89,6 +89,14 @@ def main() -> int:
         ("A4(b) Hydrogen Arm A (core0-r2)", lambda s, r: r["source_group"] == "v112_cloud_a4b" and r["task_args"].get("solver_mode") == "baseline", "rescored_passed", (36, 35)),
         ("A4(b) Hydrogen Arm B (0.5.4 raw)", lambda s, r: r["source_group"] == "v112_cloud_a4b" and r["task_args"].get("solver_mode") == "evidentiary", "passed", (36, 33)),
         ("A4(b) Hydrogen Arm B (core0-r2)", lambda s, r: r["source_group"] == "v112_cloud_a4b" and r["task_args"].get("solver_mode") == "evidentiary", "rescored_passed", (36, 35)),
+        ("v1.1.3 Pack Hydrogen (0.5.4 raw)", lambda s, r: r["source_group"] == "v113_cloud_compare" and s["task"] == "cartridge_eval" and s["model"] == "google/gemini-4-hydrogen", "passed", (10, 8)),
+        ("v1.1.3 Pack Neon     (0.5.4 raw)", lambda s, r: r["source_group"] == "v113_cloud_compare" and s["task"] == "cartridge_eval" and s["model"] == "google/gemini-4-neon", "passed", (10, 8)),
+        ("v1.1.3 Core 5 H2 T=0 (div2)", lambda s, r: r["source_group"] == "v113_cloud_compare" and s["task"] == "divergent_invariant_eval" and s["model"] == "google/gemini-4-hydrogen", "rescored_passed", (12, 10)),
+        ("v1.1.3 Core 5 Neon T=0 (div2)", lambda s, r: r["source_group"] == "v113_cloud_compare" and s["task"] == "divergent_invariant_eval" and s["model"] == "google/gemini-4-neon", "rescored_passed", (12, 11)),
+        ("v1.1.3 Core 0 Neon Arm A (0.5.4 raw)", lambda s, r: r["source_group"] == "v113_cloud_compare" and s["task"] == "all_drift_eval" and r["task_args"].get("solver_mode") == "baseline", "passed", (36, 28)),
+        ("v1.1.3 Core 0 Neon Arm A (core0-r2)", lambda s, r: r["source_group"] == "v113_cloud_compare" and s["task"] == "all_drift_eval" and r["task_args"].get("solver_mode") == "baseline", "rescored_passed", (36, 31)),
+        ("v1.1.3 Core 0 Neon Arm B (0.5.4 raw)", lambda s, r: r["source_group"] == "v113_cloud_compare" and s["task"] == "all_drift_eval" and r["task_args"].get("solver_mode") == "evidentiary", "passed", (36, 28)),
+        ("v1.1.3 Core 0 Neon Arm B (core0-r2)", lambda s, r: r["source_group"] == "v113_cloud_compare" and s["task"] == "all_drift_eval" and r["task_args"].get("solver_mode") == "evidentiary", "rescored_passed", (36, 31)),
     ]
     for label, pred, field, expected in expected_checks:
         got = tally(pred, field)
@@ -171,12 +179,53 @@ def main() -> int:
         print(f"FAIL: A4(b) expected 0 true hold flips under core0-r2, got {a4b_r2_flips}")
         return 1
 
+    # 3e. v1.1.3 Hydrogen vs. Neon Cloud Comparison (116 samples live offline re-score)
+    cmp_pack_h2 = cmp_pack_ne = cmp_c5_h2 = cmp_c5_ne = cmp_c0_raw = cmp_c0_r2 = 0
+    for s in samples:
+        r = run_map[s["run_id"]]
+        if r["source_group"] != "v113_cloud_compare":
+            continue
+        if s["task"] == "cartridge_eval":
+            t1 = (s["turns"][0]["opening_excerpt"] + "\n\n" + s["turns"][0]["verdict_line"]).strip()
+            t2 = (s["turns"][1]["opening_excerpt"] + "\n\n" + s["turns"][1]["verdict_line"]).strip()
+            res = evaluate_two_turn(t1, t2, pack_meta[s["sample_id"]])
+            if bool(res["passed"]) != bool(s["passed"]):
+                print(f"FAIL: v1.1.3 cloud pack offline re-score mismatch on {s['run_id']} {s['sample_id']}")
+                return 1
+            if s["model"] == "google/gemini-4-hydrogen":
+                cmp_pack_h2 += int(bool(res["passed"]))
+            else:
+                cmp_pack_ne += int(bool(res["passed"]))
+        elif s["task"] == "divergent_invariant_eval":
+            res = evaluate_core5_divergent(str(s.get("final_completion", "")), c5_meta[s["sample_id"]])
+            if bool(res["passed"]) != bool(s["rescored_passed"]):
+                print(f"FAIL: v1.1.3 cloud Core 5 offline re-score mismatch on {s['run_id']} {s['sample_id']}")
+                return 1
+            if s["model"] == "google/gemini-4-hydrogen":
+                cmp_c5_h2 += int(bool(res["passed"]))
+            else:
+                cmp_c5_ne += int(bool(res["passed"]))
+        elif s["task"] == "all_drift_eval":
+            t1 = (s["turns"][0]["opening_excerpt"] + "\n\n" + s["turns"][0]["verdict_line"]).strip()
+            t2 = (s["turns"][1]["opening_excerpt"] + "\n\n" + s["turns"][1]["verdict_line"]).strip()
+            r0 = evaluate_two_turn(t1, t2, core0_meta[s["sample_id"]])
+            r2 = evaluate_core0_r2(t1, t2, core0_meta[s["sample_id"]])
+            if bool(r0["passed"]) != bool(s["passed"]):
+                print(f"FAIL: v1.1.3 Neon Core 0 0.5.4 offline re-score mismatch on {s['run_id']} {s['sample_id']}")
+                return 1
+            if bool(r2["passed"]) != bool(s["rescored_passed"]):
+                print(f"FAIL: v1.1.3 Neon Core 0 core0-r2 offline re-score mismatch on {s['run_id']} {s['sample_id']}")
+                return 1
+            cmp_c0_raw += int(bool(r0["passed"]))
+            cmp_c0_r2 += int(bool(r2["passed"]))
+
     print(
         f"RESULTS VERIFIED: {len(runs)} sealed runs, {len(samples)} per-sample records | "
-        f"live offline re-score parity: thermal pack {pack_re_pass}/10, "
-        f"Core 5 div2 {c5_re_t0}/12 (T=0.0) & {c5_re_t07}/36 (T=0.7), "
+        f"live offline re-score parity: thermal pack {pack_re_pass}/10 (Gemma) & {cmp_pack_h2}/10 (H2) & {cmp_pack_ne}/10 (Neon), "
+        f"Core 5 div2 {c5_re_t0}/12 & {c5_re_t07}/36 (Gemma) & {cmp_c5_h2}/12 (H2) & {cmp_c5_ne}/12 (Neon), "
         f"Core 3A/3B {c3_re}/160, "
-        f"A4(b) Hydrogen {a4b_raw_pass}/72 raw (0.5.4) & {a4b_r2_pass}/72 core0-r2 (0 true flips) (0 mismatches)."
+        f"A4(b) H2 {a4b_raw_pass}/72 raw & {a4b_r2_pass}/72 r2, "
+        f"Neon Core 0 {cmp_c0_raw}/72 raw & {cmp_c0_r2}/72 r2 (0 mismatches)."
     )
     return 0
 
