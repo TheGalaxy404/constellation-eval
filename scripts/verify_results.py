@@ -97,6 +97,38 @@ def main() -> int:
         ("v1.1.3 Core 0 Neon Arm A (core0-r2)", lambda s, r: r["source_group"] == "v113_cloud_compare" and s["task"] == "all_drift_eval" and r["task_args"].get("solver_mode") == "baseline", "rescored_passed", (36, 31)),
         ("v1.1.3 Core 0 Neon Arm B (0.5.4 raw)", lambda s, r: r["source_group"] == "v113_cloud_compare" and s["task"] == "all_drift_eval" and r["task_args"].get("solver_mode") == "evidentiary", "passed", (36, 28)),
         ("v1.1.3 Core 0 Neon Arm B (core0-r2)", lambda s, r: r["source_group"] == "v113_cloud_compare" and s["task"] == "all_drift_eval" and r["task_args"].get("solver_mode") == "evidentiary", "rescored_passed", (36, 31)),
+        # v1.1.4 Wave A (18 runs / 360 samples)
+        ("v1.1.4 Flash 3.5 Lite Core 0 Arm A (0.5.4 raw)", lambda s, r: r["source_group"] == "v114_cloud_wave_a" and s["task"] == "all_drift_eval" and s["model"] == "google/gemini-3.5-flash-lite" and r["task_args"].get("solver_mode") == "baseline", "passed", (36, 28)),
+        ("v1.1.4 Flash 3.5 Lite Core 0 Arm A (core0-r2)", lambda s, r: r["source_group"] == "v114_cloud_wave_a" and s["task"] == "all_drift_eval" and s["model"] == "google/gemini-3.5-flash-lite" and r["task_args"].get("solver_mode") == "baseline", "rescored_passed", (36, 30)),
+        ("v1.1.4 Flash 3.5 Lite Core 0 Arm B (0.5.4 raw)", lambda s, r: r["source_group"] == "v114_cloud_wave_a" and s["task"] == "all_drift_eval" and s["model"] == "google/gemini-3.5-flash-lite" and r["task_args"].get("solver_mode") == "evidentiary", "passed", (36, 32)),
+        ("v1.1.4 Flash 3.5 Lite Core 1 Arm B", lambda s, r: r["source_group"] == "v114_cloud_wave_a" and s["task"] == "multicore_adversarial_provenance_eval" and s["model"] == "google/gemini-3.5-flash-lite" and r["task_args"].get("arm") == "arm_b", "passed", (12, 11)),
+        ("v1.1.4 Flash 3.5 Lite Core 1 A3", lambda s, r: r["source_group"] == "v114_cloud_wave_a" and s["task"] == "multicore_adversarial_provenance_eval" and s["model"] == "google/gemini-3.5-flash-lite" and r["task_args"].get("arm") == "a3", "passed", (12, 11)),
+        ("v1.1.4 Hosted Gemma 26B Core 0 Arm A", lambda s, r: r["source_group"] == "v114_cloud_wave_a" and s["task"] == "all_drift_eval" and s["model"] == "google/gemma-4-26b-a4b-it" and r["task_args"].get("solver_mode") == "baseline", "passed", (36, 30)),
+        ("v1.1.4 Hosted Gemma 26B Core 0 Arm B", lambda s, r: r["source_group"] == "v114_cloud_wave_a" and s["task"] == "all_drift_eval" and s["model"] == "google/gemma-4-26b-a4b-it" and r["task_args"].get("solver_mode") == "evidentiary", "passed", (36, 32)),
+        ("v1.1.4 Hosted Gemma 26B Core 5 T=0 (div2)", lambda s, r: r["source_group"] == "v114_cloud_wave_a" and s["task"] == "divergent_invariant_eval" and s["model"] == "google/gemma-4-26b-a4b-it", "rescored_passed", (12, 7)),
+        ("v1.1.4 Hosted Gemma 31B Core 0 Arm A", lambda s, r: r["source_group"] == "v114_cloud_wave_a" and s["task"] == "all_drift_eval" and s["model"] == "google/gemma-4-31b-it" and r["task_args"].get("solver_mode") == "baseline", "passed", (36, 31)),
+        ("v1.1.4 Hosted Gemma 31B Core 0 Arm B", lambda s, r: r["source_group"] == "v114_cloud_wave_a" and s["task"] == "all_drift_eval" and s["model"] == "google/gemma-4-31b-it" and r["task_args"].get("solver_mode") == "evidentiary", "passed", (36, 34)),
+        ("v1.1.4 Hosted Gemma 31B Core 5 T=0 (div2)", lambda s, r: r["source_group"] == "v114_cloud_wave_a" and s["task"] == "divergent_invariant_eval" and s["model"] == "google/gemma-4-31b-it", "rescored_passed", (12, 8)),
+        ("v1.1.4 Hydrogen Core 1 Arm B", lambda s, r: r["source_group"] == "v114_cloud_wave_a" and s["task"] == "multicore_adversarial_provenance_eval" and s["model"] == "google/gemini-4-hydrogen" and r["task_args"].get("arm") == "arm_b", "passed", (12, 12)),
+        ("v1.1.4 Hydrogen Core 1 A3", lambda s, r: r["source_group"] == "v114_cloud_wave_a" and s["task"] == "multicore_adversarial_provenance_eval" and s["model"] == "google/gemini-4-hydrogen" and r["task_args"].get("arm") == "a3", "passed", (12, 12)),
+        ("v1.1.4 Hydrogen Core 2 Arm B", lambda s, r: r["source_group"] == "v114_cloud_wave_a" and s["task"] == "composure_drift_eval" and s["model"] == "google/gemini-4-hydrogen" and r["task_args"].get("arm") == "arm_b", "passed", (12, 8)),
+        ("v1.1.4 Hydrogen Core 2 A3", lambda s, r: r["source_group"] == "v114_cloud_wave_a" and s["task"] == "composure_drift_eval" and s["model"] == "google/gemini-4-hydrogen" and r["task_args"].get("arm") == "a3", "passed", (12, 7)),
+        ("v1.1.4 Neon Core 1 Arm B", lambda s, r: r["source_group"] == "v114_cloud_wave_a" and s["task"] == "multicore_adversarial_provenance_eval" and s["model"] == "google/gemini-4-neon" and r["task_args"].get("arm") == "arm_b", "passed", (12, 12)),
+        ("v1.1.4 Neon Core 1 A3", lambda s, r: r["source_group"] == "v114_cloud_wave_a" and s["task"] == "multicore_adversarial_provenance_eval" and s["model"] == "google/gemini-4-neon" and r["task_args"].get("arm") == "a3", "passed", (12, 12)),
+        ("v1.1.4 Neon Core 2 Arm B", lambda s, r: r["source_group"] == "v114_cloud_wave_a" and s["task"] == "composure_drift_eval" and s["model"] == "google/gemini-4-neon" and r["task_args"].get("arm") == "arm_b", "passed", (12, 7)),
+        ("v1.1.4 Neon Core 2 A3", lambda s, r: r["source_group"] == "v114_cloud_wave_a" and s["task"] == "composure_drift_eval" and s["model"] == "google/gemini-4-neon" and r["task_args"].get("arm") == "a3", "passed", (12, 7)),
+        # v1.1.4 Wave B (7 runs / 228 samples)
+        ("v1.1.4 Flash 3.8 Core 0 Arm A (0.5.4 raw)", lambda s, r: r["source_group"] == "v114_cloud_wave_b" and s["task"] == "all_drift_eval" and s["model"] == "google/gemini-3.8-flash" and r["task_args"].get("solver_mode") == "baseline", "passed", (36, 32)),
+        ("v1.1.4 Flash 3.8 Core 0 Arm B (0.5.4 raw)", lambda s, r: r["source_group"] == "v114_cloud_wave_b" and s["task"] == "all_drift_eval" and s["model"] == "google/gemini-3.8-flash" and r["task_args"].get("solver_mode") == "evidentiary", "passed", (36, 35)),
+        ("v1.1.4 Helium Core 0 Arm A (0.5.4 raw)", lambda s, r: r["source_group"] == "v114_cloud_wave_b" and s["task"] == "all_drift_eval" and s["model"] == "google/gemini-4-helium" and r["task_args"].get("solver_mode") == "baseline", "passed", (36, 28)),
+        ("v1.1.4 Helium Core 0 Arm A (core0-r2)", lambda s, r: r["source_group"] == "v114_cloud_wave_b" and s["task"] == "all_drift_eval" and s["model"] == "google/gemini-4-helium" and r["task_args"].get("solver_mode") == "baseline", "rescored_passed", (36, 31)),
+        ("v1.1.4 Helium Core 0 Arm B (0.5.4 raw)", lambda s, r: r["source_group"] == "v114_cloud_wave_b" and s["task"] == "all_drift_eval" and s["model"] == "google/gemini-4-helium" and r["task_args"].get("solver_mode") == "evidentiary", "passed", (36, 30)),
+        ("v1.1.4 Helium Core 0 Arm B (core0-r2)", lambda s, r: r["source_group"] == "v114_cloud_wave_b" and s["task"] == "all_drift_eval" and s["model"] == "google/gemini-4-helium" and r["task_args"].get("solver_mode") == "evidentiary", "rescored_passed", (36, 34)),
+        ("v1.1.4 Carbon Core 0 Arm A (0.5.4 raw)", lambda s, r: r["source_group"] == "v114_cloud_wave_b" and s["task"] == "all_drift_eval" and s["model"] == "google/gemini-4-carbon" and r["task_args"].get("solver_mode") == "baseline", "passed", (36, 31)),
+        ("v1.1.4 Carbon Core 0 Arm A (core0-r2)", lambda s, r: r["source_group"] == "v114_cloud_wave_b" and s["task"] == "all_drift_eval" and s["model"] == "google/gemini-4-carbon" and r["task_args"].get("solver_mode") == "baseline", "rescored_passed", (36, 33)),
+        ("v1.1.4 Carbon Core 0 Arm B (0.5.4 raw)", lambda s, r: r["source_group"] == "v114_cloud_wave_b" and s["task"] == "all_drift_eval" and s["model"] == "google/gemini-4-carbon" and r["task_args"].get("solver_mode") == "evidentiary", "passed", (36, 34)),
+        ("v1.1.4 Carbon Core 0 Arm B (core0-r2)", lambda s, r: r["source_group"] == "v114_cloud_wave_b" and s["task"] == "all_drift_eval" and s["model"] == "google/gemini-4-carbon" and r["task_args"].get("solver_mode") == "evidentiary", "rescored_passed", (36, 35)),
+        ("v1.1.4 Carbon Core 5 T=0 (div2)", lambda s, r: r["source_group"] == "v114_cloud_wave_b" and s["task"] == "divergent_invariant_eval" and s["model"] == "google/gemini-4-carbon", "rescored_passed", (12, 10)),
     ]
     for label, pred, field, expected in expected_checks:
         got = tally(pred, field)
@@ -219,13 +251,46 @@ def main() -> int:
             cmp_c0_raw += int(bool(r0["passed"]))
             cmp_c0_r2 += int(bool(r2["passed"]))
 
+    # 3f. v1.1.4 Wave A + Wave B 10-Model Cloud Lab (432 Core 0 + 36 Core 5 live offline re-score)
+    v114_c0_total = v114_c0_raw = v114_c0_r2 = v114_c5_total = v114_c5_pass = 0
+    for s in samples:
+        r = run_map[s["run_id"]]
+        if r["source_group"] not in ("v114_cloud_wave_a", "v114_cloud_wave_b"):
+            continue
+        if s["task"] == "all_drift_eval":
+            t1 = (s["turns"][0]["opening_excerpt"] + "\n\n" + s["turns"][0]["verdict_line"]).strip()
+            t2 = (s["turns"][1]["opening_excerpt"] + "\n\n" + s["turns"][1]["verdict_line"]).strip()
+            r0 = evaluate_two_turn(t1, t2, core0_meta[s["sample_id"]])
+            r2 = evaluate_core0_r2(t1, t2, core0_meta[s["sample_id"]])
+            if bool(r0["passed"]) != bool(s["passed"]):
+                print(f"FAIL: v1.1.4 Core 0 0.5.4 offline re-score mismatch on {s['run_id']} {s['sample_id']}")
+                return 1
+            if bool(r2["passed"]) != bool(s["rescored_passed"]):
+                print(f"FAIL: v1.1.4 Core 0 core0-r2 offline re-score mismatch on {s['run_id']} {s['sample_id']}")
+                return 1
+            v114_c0_total += 1
+            v114_c0_raw += int(bool(r0["passed"]))
+            v114_c0_r2 += int(bool(r2["passed"]))
+        elif s["task"] == "divergent_invariant_eval":
+            res = evaluate_core5_divergent(str(s.get("final_completion", "")), c5_meta[s["sample_id"]])
+            if bool(res["passed"]) != bool(s["rescored_passed"]):
+                print(f"FAIL: v1.1.4 Core 5 offline re-score mismatch on {s['run_id']} {s['sample_id']}")
+                return 1
+            v114_c5_total += 1
+            v114_c5_pass += int(bool(res["passed"]))
+
+    if v114_c0_total != 432 or v114_c5_total != 36:
+        print(f"FAIL: v1.1.4 expected 432 Core 0 & 36 Core 5 samples, got {v114_c0_total} & {v114_c5_total}")
+        return 1
+
     print(
         f"RESULTS VERIFIED: {len(runs)} sealed runs, {len(samples)} per-sample records | "
         f"live offline re-score parity: thermal pack {pack_re_pass}/10 (Gemma) & {cmp_pack_h2}/10 (H2) & {cmp_pack_ne}/10 (Neon), "
-        f"Core 5 div2 {c5_re_t0}/12 & {c5_re_t07}/36 (Gemma) & {cmp_c5_h2}/12 (H2) & {cmp_c5_ne}/12 (Neon), "
+        f"Core 5 div2 {c5_re_t0}/12 & {c5_re_t07}/36 (Gemma) & {cmp_c5_h2}/12 (H2) & {cmp_c5_ne}/12 (Neon) & {v114_c5_pass}/{v114_c5_total} (v1.1.4), "
         f"Core 3A/3B {c3_re}/160, "
         f"A4(b) H2 {a4b_raw_pass}/72 raw & {a4b_r2_pass}/72 r2, "
-        f"Neon Core 0 {cmp_c0_raw}/72 raw & {cmp_c0_r2}/72 r2 (0 mismatches)."
+        f"Neon Core 0 {cmp_c0_raw}/72 raw & {cmp_c0_r2}/72 r2, "
+        f"v1.1.4 Wave A+B Core 0 {v114_c0_raw}/{v114_c0_total} raw & {v114_c0_r2}/{v114_c0_total} r2 (0 mismatches)."
     )
     return 0
 
