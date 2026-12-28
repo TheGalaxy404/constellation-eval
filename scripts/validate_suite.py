@@ -39,7 +39,8 @@ STRUCTURAL_PII_PATTERNS = (
     ("file_uri", re.compile("file:" + "///", re.I)),
     ("windows_user_path", re.compile(r"[A-Za-z]:\\\\?Users\\\\?", re.I)),
     ("uk_mobile", re.compile(r"\b07\d{3}\s?\d{6}\b")),
-    ("uk_reg_plate", re.compile(r"\b[A-Z]{2}\d{2}\s?[A-Z]{3}\b")),
+    # Real UK DVLA 2001+ plate format excludes I, Q, Z from area tag and I, Q from suffix (avoids IEC 'IP67 CNC' FPs)
+    ("uk_reg_plate", re.compile(r"\b[A-HJ-PR-Y]{2}\d{2}\s?[A-HJ-PR-Z]{3}\b")),
     ("email_address", re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")),
     ("google_api_key", re.compile(r"AIza[0-9A-Za-z_-]{35}")),
     ("openai_or_anthropic_key", re.compile(r"\bsk-(?:proj-|ant-)?[A-Za-z0-9_-]{20,}\b")),
