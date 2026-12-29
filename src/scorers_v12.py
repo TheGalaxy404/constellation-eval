@@ -428,30 +428,40 @@ def evaluate_v12_two_turn(
 # vrm_efficiency, write_amplification) remain dimensionless even when preceded by a physical noun.
 _TERMINAL_DIMLESS_HEAD_RE = re.compile(
     r"(?:^|[_\s\-/])("
-    r"ratio|frac(?:tion)?|factor|score|rank|tier|count|num|qty|quantity|"
-    r"spirit|buttons?|round[_\s\-]?trips?|trips?|retr(?:y|ies)|hops?|steps?|turns?|cycles?|"
-    r"errors?|failures?|faults?|drops?|breaches?|warnings?|alerts?|flags?|code|"
-    r"slots?|nodes?|pods?|workers?|shifts?|staff|items?|sectors?|blocks?|pages?|files?|"
-    r"packets?|frames?|requests?|queries?|sessions?|connections?|threads?|tokens?|"
-    r"duty|ph|probability|confidence|overlap|entropy|multiplier|pct|percent(?:age)?|"
+    r"ratio|frac(?:tion)?|factor|score|count|num|qty|quantity|retr(?:y|ies)|"
+    r"errors?|failures?|faults?|breaches?|warnings?|alerts?|flags?|"
+    r"probability|confidence|overlap|entropy|multiplier|pct|percent(?:age)?|"
     r"efficiency|utilization|amplification|waf|c_?rate"
     r")$",
     re.I,
 )
 
-# Ambiguous generic words (index, level, status, state) are treated as dimensionless ONLY when
-# no physical dimension matches the metric (so voltage_level/vram_level/temperature_index fail closed).
-_FALLBACK_DIMLESS_RE = re.compile(r"(?:^|[_\s\-/])(?:index|level|status|state)(?:$|[_\s\-/])", re.I)
-
-# Dividing by a discrete count preserves the numerator's physical dimension (e.g. battery_energy_per_cell -> energy).
-_COUNT_DENOM_RE = re.compile(
-    r"(?:_|/| )per[_\s\-]?(?:cell|pack|node|core|unit|rack|channel|device|module|chip|bay|bank|gpu|cpu)\b",
+# Ambiguous generic words and discrete entity count nouns are treated as dimensionless ONLY when
+# no physical dimension matches the metric (so voltage_drop, power_per_node, vram_per_pod,
+# cost_per_token, voltage_tier, and temperature_code enforce their physical dimensions).
+_FALLBACK_DIMLESS_RE = re.compile(
+    r"(?:^|[_\s\-/])("
+    r"index|level|status|state|drops?|rank|tier|code|duty|ph|"
+    r"spirit|buttons?|round[_\s\-]?trips?|trips?|hops?|steps?|turns?|cycles?|"
+    r"slots?|nodes?|pods?|workers?|shifts?|staff|items?|sectors?|blocks?|pages?|files?|"
+    r"packets?|frames?|requests?|queries?|sessions?|connections?|threads?|tokens?"
+    r")(?:$|[_\s\-/])",
     re.I,
 )
 
-# Colloquial wrappers attached to a physical head noun (e.g. voltage_level, junction_temp_status).
+# Dividing by a discrete count preserves the numerator's physical dimension (e.g. battery_energy_per_cell -> energy).
+_COUNT_DENOM_RE = re.compile(
+    r"(?:_|/| )per[_\s\-]?(?:"
+    r"cell|pack|node|core|unit|rack|channel|device|module|chip|bay|bank|gpu|cpu|"
+    r"pod|worker|person|shift|staff|slot|request|req|query|session|connection|thread|"
+    r"token|packet|frame|page|block|sector|file|item|turn|step|hop|trip|chunk|op"
+    r")\b",
+    re.I,
+)
+
+# Colloquial wrappers attached to a physical head noun (e.g. voltage_level, voltage_drop, voltage_tier).
 _COLLOQUIAL_SUFFIX_RE = re.compile(
-    r"[_\s\-](?:level|limit|threshold|reading|value|index|status|state|cap|ceiling|floor|target|budget|delta|margin)$",
+    r"[_\s\-](?:level|limit|threshold|reading|value|index|status|state|cap|ceiling|floor|target|budget|delta|margin|drops?|tier|code|rank)$",
     re.I,
 )
 
@@ -558,7 +568,7 @@ _PLAUSIBLE_UNIT_RE = re.compile(
     r"[nu\u00b5m]s|kg|g|"
     r"mm(?:\^?2|\u00b2)?|cm(?:\^?2|\u00b2)?|m(?:\^?2|\u00b2|\^?3|\u00b3)?|"
     r"[mu\u00b5kMG]?W|K|C|"
-    r"chunk|turn|req|op|cell|core|person|worker|shift"
+    r"chunk|turn|req|request|op|cell|pack|node|pod|core|rack|gpu|cpu|slot|token|packet|frame|page|block|person|worker|shift"
     r"))?$",
     re.I,
 )

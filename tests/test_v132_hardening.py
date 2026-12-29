@@ -35,6 +35,18 @@ class TestV132Hardening(unittest.TestCase):
             ("junction_temp_status", "kg"),
             ("temperature_resistance", "kg"),
             ("thermal_conductance", "kg"),
+            # DAG-C #056 catch: physical drops, <physical>_per_<entity>, and colloquial suffixes
+            ("voltage_drop", ""),
+            ("voltage_drop", "kg"),
+            ("pressure_drop", "W"),
+            ("temperature_drop", "Hz"),
+            ("power_per_node", "C"),
+            ("vram_per_pod", "K"),
+            ("latency_per_request", "kg"),
+            ("cost_per_token", "W"),
+            ("energy_per_worker", "W"),
+            ("voltage_tier", "kg"),
+            ("temperature_code", "W"),
         ]
         for metric, unit in bad_cases:
             ok, errs = evaluate_v12_kill_switch(
@@ -72,6 +84,18 @@ class TestV132Hardening(unittest.TestCase):
             ("broker_rate", "per_second"),
             ("damage_per_second", "damage per second"),
             ("health_index", ""),
+            # DAG-C #056 catch: valid physical drops, <physical>_per_<entity>, and fallback dimensionless counts
+            ("voltage_drop", "mV"),
+            ("pressure_drop", "Pa"),
+            ("power_per_node", "W"),
+            ("power_per_node", "W/node"),
+            ("vram_per_pod", "GiB/pod"),
+            ("latency_per_request", "ms/request"),
+            ("cost_per_token", "USD/token"),
+            ("packet_drops", ""),
+            ("active_buttons", ""),
+            ("total_spirit", ""),
+            ("round_trips", ""),
         ]
         for metric, unit in good_cases:
             ok, errs = evaluate_v12_kill_switch(
