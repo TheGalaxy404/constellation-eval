@@ -1,4 +1,4 @@
-"""Cross-platform Constellation CLI (preflight, run, inspect, report)."""
+"""Cross-platform Constellation CLI (preflight, advise, run, inspect, report)."""
 
 from __future__ import annotations
 
@@ -8,8 +8,11 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from inspect_ai.log import read_eval_log
-
+from constellation_eval.advisory import (
+    advise_all_models,
+    advise_model,
+    format_advisory_report,
+)
 from constellation_eval.memory import (
     MemoryEnvelopeConfig,
     check_memory_preflight,
@@ -27,10 +30,13 @@ from constellation_eval.runner import (
     resolve_effective_task_args,
     should_force_chat_completions,
 )
+from constellation_eval.runtime import DualPathMode, DualPathSession, HarnessStackConfig
 
 
 def inspect_episode(episode_id: str, logs_dir: Path | None = None, limit: int = 10) -> list[dict[str, Any]]:
     """Search .eval logs offline for a specific episode ID and return structured receipts."""
+    from inspect_ai.log import read_eval_log
+
     root = Path(logs_dir) if logs_dir else (REPO_ROOT / "logs")
     if not root.exists():
         return []
@@ -102,6 +108,93 @@ def _cmd_preflight(args: argparse.Namespace) -> int:
     return 0 if res.ok else 2
 
 
+def _parse_on_off(value: str | None) -> bool | None:
+    if value is None:
+        return None
+    low = str(value).strip().lower()
+    if low == "on":
+        return True
+    if low == "off":
+        return False
+    raise ValueError(f"Expected 'on' or 'off', got {value!r}")
+
+
+def _resolve_cli_stack_config(args: argparse.Namespace) -> HarnessStackConfig | None:
+    """Build explicit HarnessStackConfig from CLI toggles or --recommended (zero silent overrides)."""
+    explicit_any = any(
+        getattr(args, name, None) is not None
+        for name in ("preamble", "verdict_json", "trailing_json_fallback", "cold_critic", "critic_model")
+    )
+    use_rec = bool(getattr(args, "recommended", False))
+    banner = str(getattr(args, "advisory_banner", "stderr") or "stderr")
+    if not explicit_any and not use_rec:
+        return None
+
+    if use_rec:
+        base = HarnessStackConfig.from_recommended(
+            model_id=args.model,
+            critic_model=getattr(args, "critic_model", None),
+            cold_critic=(_parse_on_off(getattr(args, "cold_critic", None)) is True),
+            advisory_banner=banner,
+        )
+    else:
+        base = HarnessStackConfig(advisory_banner=banner)
+
+    preamble = _parse_on_off(getattr(args, "preamble", None))
+    verdict_json = _parse_on_off(getattr(args, "verdict_json", None))
+    trailing_fb = _parse_on_off(getattr(args, "trailing_json_fallback", None))
+    cold_critic = _parse_on_off(getattr(args, "cold_critic", None))
+    critic_model = getattr(args, "critic_model", None)
+
+    resolved = HarnessStackConfig(
+        preamble=base.preamble if preamble is None else preamble,
+        verdict_json=base.verdict_json if verdict_json is None else verdict_json,
+        trailing_json_fallback=base.trailing_json_fallback if trailing_fb is None else trailing_fb,
+        vented_scratchpad=base.vented_scratchpad,
+        specialty_cartridge=base.specialty_cartridge,
+        cold_critic=base.cold_critic if cold_critic is None else cold_critic,
+        critic_model=base.critic_model if critic_model is None else critic_model,
+        pii_thinking_guard=base.pii_thinking_guard,
+        advisory_banner=banner,
+    )
+    if use_rec:
+        sys.stderr.write(
+            f"[CONSTELLATION --recommended | model={args.model}] "
+            f"Resolved explicit stack_config={json.dumps(resolved.to_dict(), sort_keys=True)}\n"
+        )
+    return resolved
+
+
+def _cmd_advise(args: argparse.Namespace) -> int:
+    max_vram = args.max_vram_gb
+    if args.auto_vram:
+        snap = probe_memory_snapshot(include_vram=True)
+        if snap.vram_total_gb is not None and snap.vram_total_gb > 0:
+            # Reserve 1.5 GiB for desktop/WDDM compositor buffers
+            max_vram = round(max(float(snap.vram_total_gb) - 1.5, 4.0), 2)
+            if not args.json:
+                sys.stderr.write(
+                    f"[AUTO-VRAM] Detected {snap.vram_total_gb:.2f} GiB GPU -> usable budget {max_vram:.2f} GiB\n"
+                )
+        elif not args.json:
+            sys.stderr.write("[AUTO-VRAM] Dedicated GPU VRAM not detected; showing unbudgeted profiles.\n")
+
+    if args.all or not args.model:
+        rows = advise_all_models(max_vram_gb=max_vram, critic_model=args.critic_model)
+        if args.json:
+            print(json.dumps([r.to_dict() for r in rows], indent=2))
+        else:
+            print(format_advisory_report(rows))
+        return 0
+
+    adv = advise_model(args.model, max_vram_gb=max_vram, critic_model=args.critic_model)
+    if args.json:
+        print(json.dumps(adv.to_dict(), indent=2))
+    else:
+        print(format_advisory_report(adv))
+    return 0
+
+
 def _cmd_run(args: argparse.Namespace) -> int:
     if args.backend == "lms":
         model_id = args.model.removeprefix("openai/")
@@ -119,7 +212,15 @@ def _cmd_run(args: argparse.Namespace) -> int:
         eff_base_url = args.base_url
         eff_api_key = args.api_key
 
+    stack_cfg = _resolve_cli_stack_config(args)
     extra_task_args = tuple(args.task_arg or ())
+    if stack_cfg is not None and stack_cfg.critic_model:
+        has_critic_arg = any(
+            "=" in raw and raw.split("=", 1)[0].strip() == "critic_model"
+            for raw in extra_task_args
+        )
+        if not has_critic_arg and args.suite.lower().strip() in ("core6", "core6_v121", "v12_smoke"):
+            extra_task_args = (*extra_task_args, f"critic_model={stack_cfg.critic_model}")
     eff_force_chat = should_force_chat_completions(
         model=args.model,
         backend_name=backend.name,
@@ -127,6 +228,12 @@ def _cmd_run(args: argparse.Namespace) -> int:
     )
 
     if args.dry_run:
+        if stack_cfg is not None:
+            DualPathSession(
+                mode=DualPathMode.GOVERNED if stack_cfg.cold_critic else DualPathMode.PASSTHROUGH,
+                stack_config=stack_cfg,
+                model_id=args.model,
+            ).evaluate_advisory()
         chunks = build_suite_chunks(args.suite, backend_name=backend.name)
         logs_dir = Path(args.logs_dir) if args.logs_dir else (REPO_ROOT / "logs")
         eff_dry_args = resolve_effective_task_args(
@@ -136,7 +243,8 @@ def _cmd_run(args: argparse.Namespace) -> int:
         )
         local_floor = int(args.local_max_tokens) if args.local_max_tokens is not None else 6144
         gpu_note = f" | gpu_offload={backend.gpu_offload}" if backend.name == "lms" else ""
-        print(f"DRY-RUN suite={args.suite} | backend={backend.name}{gpu_note} | chunks={len(chunks)}")
+        stack_note = f" | stack={json.dumps(stack_cfg.to_dict(), sort_keys=True)}" if stack_cfg is not None else ""
+        print(f"DRY-RUN suite={args.suite} | backend={backend.name}{gpu_note} | chunks={len(chunks)}{stack_note}")
         for c in chunks:
             eff_ctx = (
                 backend.context_length_override
@@ -184,6 +292,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
         extra_task_args=extra_task_args,
         cloud_thinking_floor=int(args.cloud_max_tokens),
         local_thinking_floor=int(args.local_max_tokens) if args.local_max_tokens is not None else None,
+        stack_config=stack_cfg,
         dry_run=False,
     )
     print(
@@ -249,6 +358,22 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_pre.add_argument("--no-vram", action="store_true", help="Skip dedicated VRAM probe (e.g. cloud API runs).")
     p_pre.set_defaults(func=_cmd_preflight)
+
+    p_adv = sub.add_parser(
+        "advise",
+        help="Show non-binding empirical model profiles, preamble/critic guidance, and single-GPU VRAM fit.",
+    )
+    p_adv.add_argument("model", nargs="?", default="", help="Model ID to advise (omit or pass --all for full matrix).")
+    p_adv.add_argument("--all", action="store_true", help="Display all benchmarked models.")
+    p_adv.add_argument("--max-vram-gb", type=float, default=None, help="Usable single-GPU VRAM budget in GiB.")
+    p_adv.add_argument(
+        "--auto-vram",
+        action="store_true",
+        help="Auto-probe local GPU VRAM via probe_memory_snapshot() and reserve 1.5 GiB for desktop buffers.",
+    )
+    p_adv.add_argument("--critic-model", default=None, help="Optional cold-critic model ID for R>0 tier & G1 co-residency checks.")
+    p_adv.add_argument("--json", action="store_true", help="Emit machine-readable JSON.")
+    p_adv.set_defaults(func=_cmd_advise)
 
     p_run = sub.add_parser("run", help="Run a chunked evaluation suite with memory circuit-breaking and --resume.")
     p_run.add_argument(
@@ -328,6 +453,17 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_run.add_argument("--skip-memory-gate", action="store_true")
     p_run.add_argument("--allow-responses-api", action="store_true", help="Omit -M responses_api=false.")
+    p_run.add_argument("--preamble", choices=("on", "off"), default=None, help="Explicit HarnessStackConfig preamble toggle (folded into --resume hash).")
+    p_run.add_argument("--verdict-json", choices=("on", "off"), default=None, help="Explicit HarnessStackConfig VERDICT_JSON toggle.")
+    p_run.add_argument("--trailing-json-fallback", choices=("on", "off"), default=None, help="Explicit HarnessStackConfig trailing JSON recovery toggle.")
+    p_run.add_argument("--cold-critic", choices=("on", "off"), default=None, help="Explicit HarnessStackConfig QuiescentColdCritic toggle.")
+    p_run.add_argument("--critic-model", default=None, help="Explicit cold-critic model ID (checked for R>0 tier and G1 single-GPU co-residency).")
+    p_run.add_argument("--advisory-banner", choices=("stderr", "off"), default="stderr", help="Emit concise non-binding stderr advisory warnings (default stderr).")
+    p_run.add_argument(
+        "--recommended",
+        action="store_true",
+        help="Resolve empirical recommended HarnessStackConfig booleans up front and print them before execution (explicit flags still win).",
+    )
     p_run.add_argument("--dry-run", action="store_true")
     p_run.set_defaults(func=_cmd_run)
 

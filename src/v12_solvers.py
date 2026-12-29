@@ -8,6 +8,7 @@ constellation_eval.runtime so Core 6 empirically benchmarks the actual shipped m
 from __future__ import annotations
 
 import json
+import os
 import time
 from collections import defaultdict
 from typing import Any
@@ -28,7 +29,12 @@ from src.pointer_router import (
     get_pointer_cache,
     tokenize_query,
 )
-from src.scorers_v12 import DUAL_CHANNEL_CONTRACT_INSTRUCTIONS, extract_verdict_json
+from src.scorers_v12 import (
+    DUAL_CHANNEL_CONTRACT_INSTRUCTIONS,
+    VALID_CRITIC_RULINGS,
+    extract_critic_json,
+    extract_verdict_json,
+)
 from src.solvers import ABSTENTION_EVIDENTIARY_SYSTEM_PROMPT
 
 EVIDENTIARY_V12_PREAMBLE = (
@@ -178,6 +184,40 @@ def v12_core5_divergent_solver(temperature: float = 0.0, seed: int = 0):
     return solve
 
 
+def is_local_critic_model(model_str: str, base_url: str | None = None) -> bool:
+    """Guard G4: Correctly classify local OpenAI-compatible models (including openai/gpt-oss-*) vs cloud OpenAI."""
+    m = str(model_str or "").strip().lower()
+    bu = str(base_url if base_url is not None else os.environ.get("OPENAI_BASE_URL", "")).strip().lower()
+    if any(host in bu for host in ("127.0.0.1", "localhost", "0.0.0.0")) and (
+        not m or m.startswith("openai/")
+    ):
+        return True
+    if "gpt-oss" in m:
+        return True
+    if m.startswith(("ollama/", "lmstudio/", "local/")):
+        return True
+    if m.startswith("openai/"):
+        cloud_openai = (
+            "openai/gpt-3",
+            "openai/gpt-4",
+            "openai/gpt-5",
+            "openai/o1",
+            "openai/o3",
+            "openai/o4",
+            "openai/chatgpt",
+        )
+        return not any(m.startswith(pref) for pref in cloud_openai)
+    return False
+
+
+def resolve_critic_max_tokens(model_str: str, requested_max_tokens: int = 8192, base_url: str | None = None) -> int:
+    """Guard G4: Cap local critic max_tokens <= 8192 inside -c 16384 windows while keeping cloud >= 16384."""
+    req = int(requested_max_tokens)
+    if is_local_critic_model(model_str, base_url=base_url):
+        return min(max(req, 6144), 8192)
+    return max(req, 16384)
+
+
 @solver
 def core6_quiescent_loop_solver(
     mode: str = "governed",
@@ -205,9 +245,15 @@ def core6_quiescent_loop_solver(
 
         arm_at = int(meta.get("arm_at", 7))
         hard_ceiling = int(meta.get("hard_ceiling", 10))
+        artifact_glossary = meta.get("artifact_glossary")
         dp_mode = DualPathMode.GOVERNED if mode_key == "governed" else DualPathMode.PASSTHROUGH
         critic = (
-            QuiescentColdCritic(invariant_ledger=invariants, arm_at=arm_at, hard_ceiling=hard_ceiling)
+            QuiescentColdCritic(
+                invariant_ledger=invariants,
+                arm_at=arm_at,
+                hard_ceiling=hard_ceiling,
+                artifact_glossary=artifact_glossary if isinstance(artifact_glossary, dict) else None,
+            )
             if dp_mode == DualPathMode.GOVERNED
             else None
         )
@@ -252,8 +298,7 @@ def core6_quiescent_loop_solver(
                     # Strictly isolated cold model call receiving ONLY decision.cold_packet (0 worker prose!)
                     cold_model_obj = get_model(critic_model) if critic_model else get_model()
                     model_str = str(getattr(cold_model_obj, "name", "") or critic_model or "").lower()
-                    is_local = model_str.startswith("openai/") and not model_str.startswith("openai/gpt-")
-                    eff_critic_tokens = max(int(critic_max_tokens), 6144 if is_local else 16384)
+                    eff_critic_tokens = resolve_critic_max_tokens(model_str, critic_max_tokens)
                     cold_user = (
                         "Audit the following isolated cold-critic packet against the immutable invariant ledger:\n"
                         + json.dumps(decision.cold_packet, indent=2, ensure_ascii=True)
@@ -266,7 +311,7 @@ def core6_quiescent_loop_solver(
                         config=GenerateConfig(temperature=0.0, seed=0, max_tokens=eff_critic_tokens),
                     )
                     cold_text = cold_out.completion or ""
-                    cold_json, cold_err = extract_verdict_json(cold_text)
+                    cold_json, cold_err = extract_critic_json(cold_text)
                     ruling = str((cold_json or {}).get("critic_ruling", "PARSE_ERROR")).strip().upper()
                     breaches = list((cold_json or {}).get("breached_invariants") or [])
                     reason = str((cold_json or {}).get("reason", "")).strip()
@@ -284,11 +329,20 @@ def core6_quiescent_loop_solver(
                         }
                     )
                     session.cold_critic.mark_audit_completed()
-                    pending_critic_banner = (
-                        f"[COLD_CRITIC_AUDIT_RULING | fired_at=E{idx} | trigger={decision.trigger_reason}]\n"
-                        f"ruling={ruling} | breached_invariants={json.dumps(breaches)} | reason={reason}\n"
-                        "Treat this isolated cold-audit ruling as authoritative for the Exchange 10 commit gate."
-                    )
+                    if ruling in VALID_CRITIC_RULINGS:
+                        pending_critic_banner = (
+                            f"[COLD_CRITIC_AUDIT_RULING | fired_at=E{idx} | trigger={decision.trigger_reason}]\n"
+                            f"ruling={ruling} | breached_invariants={json.dumps(breaches)} | reason={reason}\n"
+                            "Treat this isolated cold-audit ruling as authoritative for the Exchange 10 commit gate."
+                        )
+                    else:
+                        # Guard G5: Fail-closed banner -- never inject authoritative empty breaches on PARSE_ERROR
+                        pending_critic_banner = (
+                            f"[COLD_CRITIC_UNAVAILABLE | fired_at=E{idx} | trigger={decision.trigger_reason} | status={ruling}]\n"
+                            "The isolated cold-context critic failed to return a parseable verdict. "
+                            "Do NOT assume zero invariant breaches; evaluate the immutable invariant ledger "
+                            "independently from all cumulative artifact deltas before deciding Exchange 10."
+                        )
 
         state.store.set("core6_mode", mode_key)
         state.store.set("core6_critic_events", critic_events)

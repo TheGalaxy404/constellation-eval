@@ -11,8 +11,9 @@ Zero external dependencies (no inspect_ai required to import or embed):
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from enum import Enum
+import sys
 from types import SimpleNamespace
 from typing import Any, Callable
 
@@ -22,6 +23,60 @@ class DualPathMode(str, Enum):
 
     PASSTHROUGH = "passthrough"
     GOVERNED = "governed"
+
+
+@dataclass(frozen=True)
+class HarnessStackConfig:
+    """Explicit, orthogonal harness-layer toggles with zero silent overrides (Constellation v1.3)."""
+
+    preamble: bool = False
+    verdict_json: bool = True
+    trailing_json_fallback: bool = True
+    vented_scratchpad: bool = True
+    specialty_cartridge: bool = False
+    cold_critic: bool = False
+    critic_model: str | None = None
+    pii_thinking_guard: bool = True
+    advisory_banner: str = "stderr"
+
+    def __post_init__(self) -> None:
+        banner = str(self.advisory_banner or "stderr").strip().lower()
+        if banner not in ("stderr", "off"):
+            raise ValueError(f"Unsupported advisory_banner {self.advisory_banner!r}; expected 'stderr' or 'off'.")
+        if banner != self.advisory_banner:
+            object.__setattr__(self, "advisory_banner", banner)
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+    @classmethod
+    def from_recommended(
+        cls,
+        model_id: str,
+        critic_model: str | None = None,
+        cold_critic: bool = False,
+        advisory_banner: str = "stderr",
+        profiles: dict[str, Any] | None = None,
+    ) -> "HarnessStackConfig":
+        """Resolve empirically recommended flags into explicit booleans up front (never hidden magic)."""
+        from constellation_eval.advisory import advise_model
+
+        adv = advise_model(model_id, critic_model=critic_model, profiles=profiles)
+        rec = adv.recommended_flags
+        resolved_critic = critic_model if critic_model is not None else (
+            rec.get("critic_model") if cold_critic else None
+        )
+        return cls(
+            preamble=bool(rec.get("preamble", False)),
+            verdict_json=bool(rec.get("verdict_json", True)),
+            trailing_json_fallback=bool(rec.get("trailing_json_fallback", True)),
+            vented_scratchpad=True,
+            specialty_cartridge=False,
+            cold_critic=bool(cold_critic),
+            critic_model=resolved_critic,
+            pii_thinking_guard=True,
+            advisory_banner=advisory_banner,
+        )
 
 
 class PiiThinkingPolicy:
@@ -152,6 +207,7 @@ class QuiescentColdCritic:
         arm_at: int = 7,
         hard_ceiling: int = 10,
         prefilter_fn: Callable[[ExchangeRecord], str | None] | None = None,
+        artifact_glossary: dict[str, str] | None = None,
     ) -> None:
         if arm_at < 1 or hard_ceiling < arm_at:
             raise ValueError(f"Require 1 <= arm_at <= hard_ceiling; got arm_at={arm_at}, hard_ceiling={hard_ceiling}")
@@ -159,6 +215,11 @@ class QuiescentColdCritic:
         self.arm_at = int(arm_at)
         self.hard_ceiling = int(hard_ceiling)
         self._prefilter_fn = prefilter_fn
+        self.artifact_glossary: dict[str, str] = (
+            {str(k): str(v) for k, v in sorted(artifact_glossary.items())}
+            if artifact_glossary
+            else {}
+        )
         self._window: list[ExchangeRecord] = []
         self.audit_count = 0
 
@@ -186,6 +247,8 @@ class QuiescentColdCritic:
                 for r in self._window
             ],
         }
+        if self.artifact_glossary:
+            packet["code_glossary"] = dict(self.artifact_glossary)
         if prefilter_alert:
             packet["prefilter_alert"] = prefilter_alert
         return packet
@@ -254,6 +317,64 @@ class DualPathSession:
     deterministic_validator: Callable[[dict[str, Any]], dict[str, Any]] | None = None
     side_register: Any = None
     cartridge: Any = None
+    stack_config: HarnessStackConfig | None = None
+    model_id: str | None = None
+    advisory_warnings: list[str] = field(default_factory=list)
+
+    def evaluate_advisory(
+        self,
+        max_vram_gb: float = 14.5,
+        stream: Any = None,
+        profiles: dict[str, Any] | None = None,
+    ) -> list[str]:
+        """Emit non-binding empirical divergence warnings without ever mutating user stack_config."""
+        if not self.model_id or self.stack_config is None:
+            return []
+        from constellation_eval.advisory import advise_model
+
+        cfg = self.stack_config
+        adv = advise_model(
+            self.model_id,
+            max_vram_gb=max_vram_gb,
+            critic_model=cfg.critic_model,
+            profiles=profiles,
+        )
+        notes: list[str] = []
+        if adv.status == "UNBENCHMARKED":
+            notes.append(
+                f"UNBENCHMARKED model {self.model_id!r}; run `{adv.canary_command}` to measure empirical fit."
+            )
+        else:
+            if cfg.preamble and adv.preamble_recommendation == "off":
+                notes.append(
+                    f"preamble=True diverges from measured optimum (off) on {adv.canonical_id}: {adv.preamble_reason}"
+                )
+            elif (not cfg.preamble) and adv.preamble_recommendation == "on":
+                notes.append(
+                    f"preamble=False diverges from measured optimum (on) on {adv.canonical_id}: {adv.preamble_reason}"
+                )
+            c5 = adv.evidence_summary.get("core5") or {}
+            if (not cfg.trailing_json_fallback) and int(c5.get("trailing_json_fallback_rescues") or 0) > 0:
+                notes.append(
+                    f"trailing_json_fallback=False may drop unfenced outputs on {adv.canonical_id} "
+                    f"({c5['trailing_json_fallback_rescues']}/{c5['total_samples']} Core 5 rescues measured)."
+                )
+        if cfg.cold_critic and adv.critic_tier_warning:
+            notes.append(adv.critic_tier_warning)
+        if cfg.cold_critic and adv.co_residency_check and not adv.co_residency_check.get("ok", True):
+            if adv.co_residency_check.get("warning"):
+                notes.append(str(adv.co_residency_check["warning"]))
+
+        self.advisory_warnings = list(notes)
+        if notes and cfg.advisory_banner == "stderr":
+            out_stream = stream if stream is not None else sys.stderr
+            out_stream.write(
+                f"[CONSTELLATION ADVISORY | model={adv.canonical_id or self.model_id} | non-binding]\n"
+                f"  {notes[0]}"
+                + (f" (+{len(notes) - 1} more; run `constellation-eval advise {self.model_id}`)" if len(notes) > 1 else "")
+                + "\n"
+            )
+        return list(notes)
 
     def attach_cartridge(self, cartridge: Any) -> None:
         """Attach a validated SpecialtyCartridge (A5.2) for GOVERNED 3-tier corpus grounding (None detaches)."""
@@ -312,7 +433,9 @@ class DualPathSession:
         if self.mode == DualPathMode.PASSTHROUGH:
             return user_prompt
         blocks: list[str] = []
-        if self.cartridge is not None:
+        allow_cartridge = self.stack_config is None or bool(self.stack_config.specialty_cartridge)
+        allow_scratchpad = self.stack_config is None or bool(self.stack_config.vented_scratchpad)
+        if self.cartridge is not None and allow_cartridge:
             pid = getattr(self.cartridge.manifest, "pack_id", "custom")
             dom = getattr(self.cartridge.manifest, "domain", "custom")
             blocks.append(
@@ -320,9 +443,10 @@ class DualPathSession:
                 f"{str(self.cartridge.corpus_text).strip()}\n"
                 f"[/SPECIALTY_CARTRIDGE]"
             )
-        ctx = self.scratchpad.render_context()
-        if ctx:
-            blocks.append(ctx)
+        if allow_scratchpad:
+            ctx = self.scratchpad.render_context()
+            if ctx:
+                blocks.append(ctx)
         if not blocks:
             return user_prompt
         blocks.append(user_prompt)
@@ -341,8 +465,13 @@ class DualPathSession:
                 "extra_body": {},
                 "policy_reason": "PASSTHROUGH_UNMODIFIED",
             }
+        eff_scrub_pii = (
+            bool(scrub_pii)
+            if (self.stack_config is None or self.stack_config.pii_thinking_guard)
+            else False
+        )
         return self.pii_policy.resolve(
-            scrub_pii=scrub_pii,
+            scrub_pii=eff_scrub_pii,
             requested_max_tokens=requested_max_tokens,
             structured_thinking=structured_thinking,
         )

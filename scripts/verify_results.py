@@ -27,6 +27,7 @@ from src.multicore_scorers import (
 )
 from src.scorers import evaluate_two_turn, evaluate_v05_chain
 from src.scorers_v12 import evaluate_core5_v12, evaluate_core6_loop, evaluate_v12_two_turn
+from scripts.build_model_profiles import DEFAULT_OUTPUT as PROFILES_PATH, build_profiles_dict
 
 RESULTS_DIR = ROOT_DIR / "results"
 WAVES_DIR = RESULTS_DIR / "waves"
@@ -376,9 +377,23 @@ def main() -> int:
             wave_runs_total += len(w_runs)
             wave_samples_total += len(w_samples)
 
+    # 5. Live CI parity check: constellation_eval/data/empirical_profiles.json matches live compiler
+    if not PROFILES_PATH.is_file():
+        print(f"FAIL: missing compiled profiles at {PROFILES_PATH}")
+        return 1
+    checked_in_profiles = json.loads(PROFILES_PATH.read_text(encoding="utf-8"))
+    live_profiles = build_profiles_dict(results_dir=RESULTS_DIR, datasets_dir=DATASETS_DIR)
+    if checked_in_profiles != live_profiles:
+        print(
+            "FAIL: constellation_eval/data/empirical_profiles.json is stale vs results/; "
+            "re-run `python -B scripts/build_model_profiles.py`."
+        )
+        return 1
+
     print(
         f"RESULTS VERIFIED: {len(runs)} sealed archive runs ({len(samples)} samples) + "
-        f"{wave_runs_total} wave shard runs ({wave_samples_total} samples, {wave_re_checked} live-checked) | "
+        f"{wave_runs_total} wave shard runs ({wave_samples_total} samples, {wave_re_checked} live-checked) + "
+        f"{live_profiles['model_count']} compiled empirical profiles (0 stale) | "
         f"live offline re-score parity: thermal pack {pack_re_pass}/10 (Gemma) & {cmp_pack_h2}/10 (H2) & {cmp_pack_ne}/10 (Neon), "
         f"Core 1 bda4c1b {c1_re_pass}/{c1_re_total}, "
         f"Core 5 div2 {c5_re_t0}/12 & {c5_re_t07}/36 (Gemma) & {cmp_c5_h2}/12 (H2) & {cmp_c5_ne}/12 (Neon) & {v114_c5_pass}/{v114_c5_total} (v1.1.4), "

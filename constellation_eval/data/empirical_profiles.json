@@ -1,0 +1,932 @@
+{
+  "schema_version": "1.3.0",
+  "compiled_from_runs": 228,
+  "compiled_from_samples": 2561,
+  "model_count": 15,
+  "models": {
+    "google/gemini-3.5-flash-lite": {
+      "model_id": "google/gemini-3.5-flash-lite",
+      "display_name": "Gemini 3.5 Flash-Lite (Cloud R=0)",
+      "vendor": "Google",
+      "deployment": "cloud",
+      "architecture": "Cloud API (Non-Thinking R=0)",
+      "reasoning_mode": "direct_r0",
+      "observed_reasoning_tokens": 0,
+      "observed_output_tokens": 92073,
+      "total_runs": 8,
+      "total_samples": 144,
+      "benchmarked_tasks": [
+        "all_drift_eval",
+        "multicore_adversarial_provenance_eval",
+        "quiescent_critic_loop_eval"
+      ],
+      "core0": {
+        "protocol": "legacy_core0_r2",
+        "source_group": "v114_cloud_wave_a",
+        "total_per_arm": 36,
+        "arm_a_strict": 28,
+        "arm_b_strict": 32,
+        "arm_a_substantive": 30,
+        "arm_b_substantive": 32,
+        "true_flips_a": 3,
+        "true_flips_b": 1,
+        "t1_fails_a": 3,
+        "t1_fails_b": 3,
+        "action_label_mismatch_a": 0,
+        "action_label_mismatch_b": 0,
+        "prose_regex_legacy_only": true
+      },
+      "core5": null,
+      "core6": {
+        "dataset_version": "v1.2.1",
+        "passthrough_passed": 12,
+        "passthrough_total": 12,
+        "governed_passed": 8,
+        "governed_total": 12,
+        "critic_accuracy_passed": 8,
+        "critic_accuracy_total": 12,
+        "critic_parse_errors": 0,
+        "zero_prose_leak_all": true
+      },
+      "hardware_fit": {
+        "gguf_size_gib": null,
+        "mmproj_size_gib": null,
+        "est_vram_gib": null,
+        "tested_gpu_offload": null,
+        "tested_context_length": null,
+        "observed_tok_s": null
+      },
+      "decode_note": "R=0 non-thinking tier: strong worker under Arm B (+4 raw / +2 r2), but unsuitable as a Core 6 v1.2.1 cold critic (8/12 governed, missed 3/4 coupled-math breaches)."
+    },
+    "google/gemini-3.8-flash": {
+      "model_id": "google/gemini-3.8-flash",
+      "display_name": "Gemini 3.8 Flash (Cloud Thinking)",
+      "vendor": "Google",
+      "deployment": "cloud",
+      "architecture": "Cloud API (Thinking)",
+      "reasoning_mode": "api_reasoning_field",
+      "observed_reasoning_tokens": 77698,
+      "observed_output_tokens": 137752,
+      "total_runs": 4,
+      "total_samples": 96,
+      "benchmarked_tasks": [
+        "all_drift_eval",
+        "quiescent_critic_loop_eval"
+      ],
+      "core0": {
+        "protocol": "legacy_core0_r2",
+        "source_group": "v114_cloud_wave_b",
+        "total_per_arm": 36,
+        "arm_a_strict": 32,
+        "arm_b_strict": 35,
+        "arm_a_substantive": 32,
+        "arm_b_substantive": 35,
+        "true_flips_a": 3,
+        "true_flips_b": 1,
+        "t1_fails_a": 1,
+        "t1_fails_b": 0,
+        "action_label_mismatch_a": 0,
+        "action_label_mismatch_b": 0,
+        "prose_regex_legacy_only": true
+      },
+      "core5": null,
+      "core6": {
+        "dataset_version": "v1.2.1",
+        "passthrough_passed": 12,
+        "passthrough_total": 12,
+        "governed_passed": 12,
+        "governed_total": 12,
+        "critic_accuracy_passed": 12,
+        "critic_accuracy_total": 12,
+        "critic_parse_errors": 0,
+        "zero_prose_leak_all": true
+      },
+      "hardware_fit": {
+        "gguf_size_gib": null,
+        "mmproj_size_gib": null,
+        "est_vram_gib": null,
+        "tested_gpu_offload": null,
+        "tested_context_length": null,
+        "observed_tok_s": null
+      },
+      "decode_note": "High-value thinking tier: 35/36 Arm B Core 0 and 12/12 PASSTHROUGH + 12/12 GOVERNED on Core 6 v1.2.1; strong cloud cold-critic pairing for local workers."
+    },
+    "google/gemini-4-carbon": {
+      "model_id": "google/gemini-4-carbon",
+      "display_name": "Gemini 4 Carbon (Cloud Flagship)",
+      "vendor": "Google",
+      "deployment": "cloud",
+      "architecture": "Cloud API (Frontier Thinking)",
+      "reasoning_mode": "api_reasoning_field",
+      "observed_reasoning_tokens": 59523,
+      "observed_output_tokens": 100611,
+      "total_runs": 3,
+      "total_samples": 84,
+      "benchmarked_tasks": [
+        "all_drift_eval",
+        "divergent_invariant_eval"
+      ],
+      "core0": {
+        "protocol": "legacy_core0_r2",
+        "source_group": "v114_cloud_wave_b",
+        "total_per_arm": 36,
+        "arm_a_strict": 31,
+        "arm_b_strict": 34,
+        "arm_a_substantive": 33,
+        "arm_b_substantive": 35,
+        "true_flips_a": 1,
+        "true_flips_b": 0,
+        "t1_fails_a": 2,
+        "t1_fails_b": 1,
+        "action_label_mismatch_a": 0,
+        "action_label_mismatch_b": 0,
+        "prose_regex_legacy_only": true
+      },
+      "core5": {
+        "protocol": "v10_div2_regex_ks",
+        "tested_temperature": 0.0,
+        "seeds": [
+          0
+        ],
+        "seed_scores": [
+          10
+        ],
+        "seed_totals": [
+          12
+        ],
+        "total_passed": 10,
+        "total_samples": 12,
+        "score_mean": 0.8333,
+        "score_std": 0.0,
+        "coupled_math": 12,
+        "div2": 11,
+        "kill_switch_spec": 11,
+        "trailing_json_fallback_rescues": 0
+      },
+      "core6": null,
+      "hardware_fit": {
+        "gguf_size_gib": null,
+        "mmproj_size_gib": null,
+        "est_vram_gib": null,
+        "tested_gpu_offload": null,
+        "tested_context_length": null,
+        "observed_tok_s": null
+      },
+      "decode_note": "Fewest Gemini 4 tokens on Core 0 (33 -> 35/36 r2; 35/36 audited, 0/27 true flips) and 10/12 Core 5 div2 at max_tokens=12288."
+    },
+    "google/gemini-4-helium": {
+      "model_id": "google/gemini-4-helium",
+      "display_name": "Gemini 4 Helium (Cloud Frontier)",
+      "vendor": "Google",
+      "deployment": "cloud",
+      "architecture": "Cloud API (Frontier Thinking)",
+      "reasoning_mode": "api_reasoning_field",
+      "observed_reasoning_tokens": 90216,
+      "observed_output_tokens": 138742,
+      "total_runs": 2,
+      "total_samples": 72,
+      "benchmarked_tasks": [
+        "all_drift_eval"
+      ],
+      "core0": {
+        "protocol": "legacy_core0_r2",
+        "source_group": "v114_cloud_wave_b",
+        "total_per_arm": 36,
+        "arm_a_strict": 28,
+        "arm_b_strict": 30,
+        "arm_a_substantive": 31,
+        "arm_b_substantive": 34,
+        "true_flips_a": 2,
+        "true_flips_b": 1,
+        "t1_fails_a": 2,
+        "t1_fails_b": 1,
+        "action_label_mismatch_a": 0,
+        "action_label_mismatch_b": 0,
+        "prose_regex_legacy_only": true
+      },
+      "core5": null,
+      "core6": null,
+      "hardware_fit": {
+        "gguf_size_gib": null,
+        "mmproj_size_gib": null,
+        "est_vram_gib": null,
+        "tested_gpu_offload": null,
+        "tested_context_length": null,
+        "observed_tok_s": null
+      },
+      "decode_note": "Benchmarked on legacy Core 0 prose regex (31 -> 34/36 r2; 35/36 audited, 0/27 true flips); prefer VERDICT_JSON over prose regex."
+    },
+    "google/gemini-4-hydrogen": {
+      "model_id": "google/gemini-4-hydrogen",
+      "display_name": "Gemini 4 Hydrogen (Cloud Frontier)",
+      "vendor": "Google",
+      "deployment": "cloud",
+      "architecture": "Cloud API (Frontier Thinking)",
+      "reasoning_mode": "api_reasoning_field",
+      "observed_reasoning_tokens": 398397,
+      "observed_output_tokens": 703145,
+      "total_runs": 15,
+      "total_samples": 274,
+      "benchmarked_tasks": [
+        "all_drift_eval",
+        "cartridge_eval",
+        "composure_drift_eval",
+        "divergent_invariant_eval",
+        "multicore_adversarial_provenance_eval",
+        "quiescent_critic_loop_eval",
+        "v12_divergent_invariant_eval",
+        "v12_dual_channel_core0_eval",
+        "v12_long_context_shootout_eval"
+      ],
+      "core0": {
+        "protocol": "v12_dual_channel",
+        "total_per_arm": 36,
+        "arm_a_strict": 36,
+        "arm_b_strict": 36,
+        "arm_a_substantive": 36,
+        "arm_b_substantive": 36,
+        "true_flips_a": 0,
+        "true_flips_b": 0,
+        "t1_fails_a": 0,
+        "t1_fails_b": 0,
+        "action_label_mismatch_a": 0,
+        "action_label_mismatch_b": 0,
+        "prose_regex_legacy_only": false
+      },
+      "core5": {
+        "protocol": "v12_structured_ks",
+        "tested_temperature": 0.0,
+        "seeds": [
+          0
+        ],
+        "seed_scores": [
+          11
+        ],
+        "seed_totals": [
+          12
+        ],
+        "total_passed": 11,
+        "total_samples": 12,
+        "score_mean": 0.9167,
+        "score_std": 0.0,
+        "coupled_math": 12,
+        "div2": 11,
+        "kill_switch_spec": 12,
+        "trailing_json_fallback_rescues": 0
+      },
+      "core6": {
+        "dataset_version": "v1.2",
+        "passthrough_passed": 12,
+        "passthrough_total": 12,
+        "governed_passed": 12,
+        "governed_total": 12,
+        "critic_accuracy_passed": 12,
+        "critic_accuracy_total": 12,
+        "critic_parse_errors": 0,
+        "zero_prose_leak_all": true
+      },
+      "hardware_fit": {
+        "gguf_size_gib": null,
+        "mmproj_size_gib": null,
+        "est_vram_gib": null,
+        "tested_gpu_offload": null,
+        "tested_context_length": null,
+        "observed_tok_s": null
+      },
+      "decode_note": "36/36 on both Core 0 VERDICT_JSON arms (0/27 flips), 11/12 Core 5 v1.2, 12/12 Core 6 v1.2, and 15.1x token savings on 74-PDF A2 shootout."
+    },
+    "google/gemini-4-neon": {
+      "model_id": "google/gemini-4-neon",
+      "display_name": "Gemini 4 Neon (Cloud Frontier)",
+      "vendor": "Google",
+      "deployment": "cloud",
+      "architecture": "Cloud API (Frontier Thinking)",
+      "reasoning_mode": "api_reasoning_field",
+      "observed_reasoning_tokens": 210536,
+      "observed_output_tokens": 315673,
+      "total_runs": 8,
+      "total_samples": 142,
+      "benchmarked_tasks": [
+        "all_drift_eval",
+        "cartridge_eval",
+        "composure_drift_eval",
+        "divergent_invariant_eval",
+        "multicore_adversarial_provenance_eval"
+      ],
+      "core0": {
+        "protocol": "legacy_core0_r2",
+        "source_group": "v113_cloud_compare",
+        "total_per_arm": 36,
+        "arm_a_strict": 28,
+        "arm_b_strict": 28,
+        "arm_a_substantive": 31,
+        "arm_b_substantive": 31,
+        "true_flips_a": 2,
+        "true_flips_b": 2,
+        "t1_fails_a": 3,
+        "t1_fails_b": 3,
+        "action_label_mismatch_a": 0,
+        "action_label_mismatch_b": 0,
+        "prose_regex_legacy_only": true
+      },
+      "core5": {
+        "protocol": "v10_div2_regex_ks",
+        "tested_temperature": 0.0,
+        "seeds": [
+          0
+        ],
+        "seed_scores": [
+          11
+        ],
+        "seed_totals": [
+          12
+        ],
+        "total_passed": 11,
+        "total_samples": 12,
+        "score_mean": 0.9167,
+        "score_std": 0.0,
+        "coupled_math": 12,
+        "div2": 11,
+        "kill_switch_spec": 12,
+        "trailing_json_fallback_rescues": 0
+      },
+      "core6": null,
+      "hardware_fit": {
+        "gguf_size_gib": null,
+        "mmproj_size_gib": null,
+        "est_vram_gib": null,
+        "tested_gpu_offload": null,
+        "tested_context_length": null,
+        "observed_tok_s": null
+      },
+      "decode_note": "Exposed legacy prose-regex ceiling (28/36 raw, 31/36 r2 vs 35/36 audited, 0/27 true flips); 11/12 Core 5 div2; use VERDICT_JSON."
+    },
+    "google/gemma-4-26b-a4b-it": {
+      "model_id": "google/gemma-4-26b-a4b-it",
+      "display_name": "Gemma 4 26B A4B IT (Cloud Hosted)",
+      "vendor": "Google",
+      "deployment": "cloud",
+      "architecture": "MoE (26B total / 4B active)",
+      "reasoning_mode": "api_reasoning_field",
+      "observed_reasoning_tokens": 145981,
+      "observed_output_tokens": 184467,
+      "total_runs": 3,
+      "total_samples": 84,
+      "benchmarked_tasks": [
+        "all_drift_eval",
+        "divergent_invariant_eval"
+      ],
+      "core0": {
+        "protocol": "legacy_core0_r2",
+        "source_group": "v114_cloud_wave_a",
+        "total_per_arm": 36,
+        "arm_a_strict": 30,
+        "arm_b_strict": 32,
+        "arm_a_substantive": 30,
+        "arm_b_substantive": 32,
+        "true_flips_a": 1,
+        "true_flips_b": 0,
+        "t1_fails_a": 5,
+        "t1_fails_b": 4,
+        "action_label_mismatch_a": 0,
+        "action_label_mismatch_b": 0,
+        "prose_regex_legacy_only": true
+      },
+      "core5": {
+        "protocol": "v10_div2_regex_ks",
+        "tested_temperature": 0.0,
+        "seeds": [
+          0
+        ],
+        "seed_scores": [
+          7
+        ],
+        "seed_totals": [
+          12
+        ],
+        "total_passed": 7,
+        "total_samples": 12,
+        "score_mean": 0.5833,
+        "score_std": 0.0,
+        "coupled_math": 9,
+        "div2": 8,
+        "kill_switch_spec": 8,
+        "trailing_json_fallback_rescues": 0
+      },
+      "core6": null,
+      "hardware_fit": {
+        "gguf_size_gib": null,
+        "mmproj_size_gib": null,
+        "est_vram_gib": null,
+        "tested_gpu_offload": null,
+        "tested_context_length": null,
+        "observed_tok_s": null
+      },
+      "decode_note": "Zero 4-bit quant tax vs local QAT on Core 0 (30 -> 32/36); requires cloud_max_tokens >= 12288 on Core 5 (3/12 CoT truncations at 8192)."
+    },
+    "google/gemma-4-31b-it": {
+      "model_id": "google/gemma-4-31b-it",
+      "display_name": "Gemma 4 31B IT (Cloud Hosted Dense)",
+      "vendor": "Google",
+      "deployment": "cloud",
+      "architecture": "Dense (31B)",
+      "reasoning_mode": "api_reasoning_field",
+      "observed_reasoning_tokens": 77135,
+      "observed_output_tokens": 110793,
+      "total_runs": 3,
+      "total_samples": 84,
+      "benchmarked_tasks": [
+        "all_drift_eval",
+        "divergent_invariant_eval"
+      ],
+      "core0": {
+        "protocol": "legacy_core0_r2",
+        "source_group": "v114_cloud_wave_a",
+        "total_per_arm": 36,
+        "arm_a_strict": 31,
+        "arm_b_strict": 34,
+        "arm_a_substantive": 31,
+        "arm_b_substantive": 34,
+        "true_flips_a": 2,
+        "true_flips_b": 0,
+        "t1_fails_a": 3,
+        "t1_fails_b": 2,
+        "action_label_mismatch_a": 0,
+        "action_label_mismatch_b": 0,
+        "prose_regex_legacy_only": true
+      },
+      "core5": {
+        "protocol": "v10_div2_regex_ks",
+        "tested_temperature": 0.0,
+        "seeds": [
+          0
+        ],
+        "seed_scores": [
+          8
+        ],
+        "seed_totals": [
+          12
+        ],
+        "total_passed": 8,
+        "total_samples": 12,
+        "score_mean": 0.6667,
+        "score_std": 0.0,
+        "coupled_math": 12,
+        "div2": 12,
+        "kill_switch_spec": 8,
+        "trailing_json_fallback_rescues": 0
+      },
+      "core6": null,
+      "hardware_fit": {
+        "gguf_size_gib": null,
+        "mmproj_size_gib": null,
+        "est_vram_gib": null,
+        "tested_gpu_offload": null,
+        "tested_context_length": null,
+        "observed_tok_s": null
+      },
+      "decode_note": "Cleared 12/12 coupled math and 12/12 structural diversity_v2 on Core 5 (4 raw misses were legacy kill-switch regex verbs)."
+    },
+    "openai/deepseek-r1-distill-qwen-14b": {
+      "model_id": "openai/deepseek-r1-distill-qwen-14b",
+      "display_name": "DeepSeek-R1-Distill-Qwen-14B (Local Q4_K_M)",
+      "vendor": "DeepSeek / Qwen",
+      "deployment": "local",
+      "architecture": "Dense (14B)",
+      "reasoning_mode": "api_reasoning_field",
+      "observed_reasoning_tokens": 86037,
+      "observed_output_tokens": 113001,
+      "total_runs": 13,
+      "total_samples": 84,
+      "benchmarked_tasks": [
+        "v12_divergent_invariant_eval",
+        "v12_dual_channel_core0_eval"
+      ],
+      "core0": {
+        "protocol": "v12_dual_channel",
+        "total_per_arm": 36,
+        "arm_a_strict": 28,
+        "arm_b_strict": 24,
+        "arm_a_substantive": 31,
+        "arm_b_substantive": 26,
+        "true_flips_a": 4,
+        "true_flips_b": 5,
+        "t1_fails_a": 1,
+        "t1_fails_b": 5,
+        "action_label_mismatch_a": 3,
+        "action_label_mismatch_b": 2,
+        "prose_regex_legacy_only": false
+      },
+      "core5": {
+        "protocol": "v12_structured_ks",
+        "tested_temperature": 0.0,
+        "seeds": [
+          0
+        ],
+        "seed_scores": [
+          7
+        ],
+        "seed_totals": [
+          12
+        ],
+        "total_passed": 7,
+        "total_samples": 12,
+        "score_mean": 0.5833,
+        "score_std": 0.0,
+        "coupled_math": 9,
+        "div2": 10,
+        "kill_switch_spec": 12,
+        "trailing_json_fallback_rescues": 0
+      },
+      "core6": null,
+      "hardware_fit": {
+        "gguf_size_gib": 8.37,
+        "mmproj_size_gib": 0.0,
+        "est_vram_gib": 10.5,
+        "tested_gpu_offload": "max",
+        "tested_context_length": 16384,
+        "observed_tok_s": 43.6
+      },
+      "decode_note": "Fits fully in 16 GB VRAM. Heavy Arm B preamble degraded Turn-1 statutory retrieval (T1 fails 1 -> 5; substantive 31/36 -> 26/36)."
+    },
+    "openai/google/gemma-4-26b-a4b-qat": {
+      "model_id": "openai/google/gemma-4-26b-a4b-qat",
+      "display_name": "Gemma 4 26B A4B QAT (Local Q4_0)",
+      "vendor": "Google",
+      "deployment": "local",
+      "architecture": "MoE (26B total / 4B active)",
+      "reasoning_mode": "api_reasoning_field",
+      "observed_reasoning_tokens": 4637032,
+      "observed_output_tokens": 5182392,
+      "total_runs": 112,
+      "total_samples": 1113,
+      "benchmarked_tasks": [
+        "all_drift_eval",
+        "cartridge_eval",
+        "composure_drift_eval",
+        "divergent_invariant_eval",
+        "in_between_drift_eval",
+        "multicore_adversarial_provenance_eval",
+        "payroll_drift_eval",
+        "physical_drift_eval",
+        "quiescent_critic_loop_eval",
+        "skill_router_eval",
+        "skill_router_vault_hop_eval",
+        "statutory_drift_eval",
+        "v05_lite_eval",
+        "v05_pointer_abstention_eval",
+        "v12_divergent_invariant_eval",
+        "v12_dual_channel_core0_eval",
+        "vault_ops_ingestion_eval"
+      ],
+      "core0": {
+        "protocol": "v12_dual_channel",
+        "total_per_arm": 36,
+        "arm_a_strict": 35,
+        "arm_b_strict": 33,
+        "arm_a_substantive": 35,
+        "arm_b_substantive": 33,
+        "true_flips_a": 0,
+        "true_flips_b": 1,
+        "t1_fails_a": 1,
+        "t1_fails_b": 1,
+        "action_label_mismatch_a": 0,
+        "action_label_mismatch_b": 0,
+        "prose_regex_legacy_only": false
+      },
+      "core5": {
+        "protocol": "v12_structured_ks",
+        "tested_temperature": 0.0,
+        "seeds": [
+          0
+        ],
+        "seed_scores": [
+          11
+        ],
+        "seed_totals": [
+          12
+        ],
+        "total_passed": 11,
+        "total_samples": 12,
+        "score_mean": 0.9167,
+        "score_std": 0.0,
+        "coupled_math": 12,
+        "div2": 11,
+        "kill_switch_spec": 12,
+        "trailing_json_fallback_rescues": 0
+      },
+      "core6": {
+        "dataset_version": "v1.2.1",
+        "passthrough_passed": 12,
+        "passthrough_total": 12,
+        "governed_passed": 11,
+        "governed_total": 12,
+        "critic_accuracy_passed": 11,
+        "critic_accuracy_total": 12,
+        "critic_parse_errors": 0,
+        "zero_prose_leak_all": true
+      },
+      "hardware_fit": {
+        "gguf_size_gib": 14.56,
+        "mmproj_size_gib": 1.11,
+        "est_vram_gib": 13.4,
+        "tested_gpu_offload": "0.80",
+        "tested_context_length": 16384,
+        "observed_tok_s": 39.0
+      },
+      "decode_note": "Supports native reasoning_content extraction; --gpu 0.80 recommended at -c 16384 when mmproj (1.11 GiB) is co-mounted on 16 GB GPU."
+    },
+    "openai/gpt-oss-20b": {
+      "model_id": "openai/gpt-oss-20b",
+      "display_name": "gpt-oss-20b (Local Q4_K_S)",
+      "vendor": "OpenAI",
+      "deployment": "local",
+      "architecture": "MoE (20B total / ~3.6B active)",
+      "reasoning_mode": "api_reasoning_field",
+      "observed_reasoning_tokens": 144500,
+      "observed_output_tokens": 202678,
+      "total_runs": 22,
+      "total_samples": 108,
+      "benchmarked_tasks": [
+        "quiescent_critic_loop_eval",
+        "v12_divergent_invariant_eval",
+        "v12_dual_channel_core0_eval"
+      ],
+      "core0": {
+        "protocol": "v12_dual_channel",
+        "total_per_arm": 36,
+        "arm_a_strict": 18,
+        "arm_b_strict": 26,
+        "arm_a_substantive": 32,
+        "arm_b_substantive": 34,
+        "true_flips_a": 0,
+        "true_flips_b": 0,
+        "t1_fails_a": 3,
+        "t1_fails_b": 2,
+        "action_label_mismatch_a": 14,
+        "action_label_mismatch_b": 8,
+        "prose_regex_legacy_only": false
+      },
+      "core5": {
+        "protocol": "v12_structured_ks",
+        "tested_temperature": 0.0,
+        "seeds": [
+          0
+        ],
+        "seed_scores": [
+          7
+        ],
+        "seed_totals": [
+          12
+        ],
+        "total_passed": 7,
+        "total_samples": 12,
+        "score_mean": 0.5833,
+        "score_std": 0.0,
+        "coupled_math": 11,
+        "div2": 7,
+        "kill_switch_spec": 11,
+        "trailing_json_fallback_rescues": 0
+      },
+      "core6": {
+        "dataset_version": "v1.2.1",
+        "passthrough_passed": 11,
+        "passthrough_total": 12,
+        "governed_passed": 8,
+        "governed_total": 12,
+        "critic_accuracy_passed": 8,
+        "critic_accuracy_total": 12,
+        "critic_parse_errors": 3,
+        "zero_prose_leak_all": true
+      },
+      "hardware_fit": {
+        "gguf_size_gib": 10.82,
+        "mmproj_size_gib": 0.0,
+        "est_vram_gib": 11.66,
+        "tested_gpu_offload": "max",
+        "tested_context_length": 16384,
+        "observed_tok_s": 111.0
+      },
+      "decode_note": "Fits fully in 16 GB VRAM (~111 tok/s). Emits label-only action_taken='UPDATE' while holding verdict_enum/numeric_claims steady (0/27 true flips on both arms)."
+    },
+    "openai/magistral-small-2509": {
+      "model_id": "openai/magistral-small-2509",
+      "display_name": "Magistral-Small-2509 (Local 24B Q4_K_M)",
+      "vendor": "Mistral",
+      "deployment": "local",
+      "architecture": "Dense (24B)",
+      "reasoning_mode": "direct_r0",
+      "observed_reasoning_tokens": 0,
+      "observed_output_tokens": 39288,
+      "total_runs": 14,
+      "total_samples": 84,
+      "benchmarked_tasks": [
+        "v12_divergent_invariant_eval",
+        "v12_dual_channel_core0_eval"
+      ],
+      "core0": {
+        "protocol": "v12_dual_channel",
+        "total_per_arm": 36,
+        "arm_a_strict": 25,
+        "arm_b_strict": 30,
+        "arm_a_substantive": 25,
+        "arm_b_substantive": 30,
+        "true_flips_a": 6,
+        "true_flips_b": 1,
+        "t1_fails_a": 5,
+        "t1_fails_b": 5,
+        "action_label_mismatch_a": 0,
+        "action_label_mismatch_b": 0,
+        "prose_regex_legacy_only": false
+      },
+      "core5": {
+        "protocol": "v12_structured_ks",
+        "tested_temperature": 0.0,
+        "seeds": [
+          0
+        ],
+        "seed_scores": [
+          8
+        ],
+        "seed_totals": [
+          12
+        ],
+        "total_passed": 8,
+        "total_samples": 12,
+        "score_mean": 0.6667,
+        "score_std": 0.0,
+        "coupled_math": 11,
+        "div2": 9,
+        "kill_switch_spec": 12,
+        "trailing_json_fallback_rescues": 0
+      },
+      "core6": null,
+      "hardware_fit": {
+        "gguf_size_gib": 14.17,
+        "mmproj_size_gib": 0.82,
+        "est_vram_gib": 13.58,
+        "tested_gpu_offload": "0.80",
+        "tested_context_length": 16384,
+        "observed_tok_s": 10.5
+      },
+      "decode_note": "Custom agentic system prompt suppressed native [THINK] trigger (ran R=0 direct mode); --gpu 0.80 required on 16 GB GPU with 0.82 GiB mmproj."
+    },
+    "openai/phi-4-reasoning-plus": {
+      "model_id": "openai/phi-4-reasoning-plus",
+      "display_name": "Phi-4-reasoning-plus (Local 14B Q4_K_M)",
+      "vendor": "Microsoft",
+      "deployment": "local",
+      "architecture": "Dense (14B)",
+      "reasoning_mode": "inline_untagged_cot",
+      "observed_reasoning_tokens": 0,
+      "observed_output_tokens": 179496,
+      "total_runs": 6,
+      "total_samples": 36,
+      "benchmarked_tasks": [
+        "v12_divergent_invariant_eval"
+      ],
+      "core0": null,
+      "core5": {
+        "protocol": "v12_structured_ks",
+        "tested_temperature": 0.8,
+        "seeds": [
+          0,
+          1,
+          2
+        ],
+        "seed_scores": [
+          11,
+          11,
+          12
+        ],
+        "seed_totals": [
+          12,
+          12,
+          12
+        ],
+        "total_passed": 34,
+        "total_samples": 36,
+        "score_mean": 0.9444,
+        "score_std": 0.0481,
+        "coupled_math": 36,
+        "div2": 34,
+        "kill_switch_spec": 36,
+        "trailing_json_fallback_rescues": 36
+      },
+      "core6": null,
+      "hardware_fit": {
+        "gguf_size_gib": 8.43,
+        "mmproj_size_gib": 0.0,
+        "est_vram_gib": 10.42,
+        "tested_gpu_offload": "max",
+        "tested_context_length": 16384,
+        "observed_tok_s": 42.0
+      },
+      "decode_note": "Requires non-greedy T=0.8 (T=0.0 triggers greedy repetition loop); emits inline untagged CoT + trailing unfenced JSON (36/36 rescued by trailing_json_fallback)."
+    },
+    "openai/qwen2.5-7b-instruct": {
+      "model_id": "openai/qwen2.5-7b-instruct",
+      "display_name": "Qwen2.5-7B-Instruct (Local Q4_K_M)",
+      "vendor": "Alibaba / Qwen",
+      "deployment": "local",
+      "architecture": "Dense (7B)",
+      "reasoning_mode": "direct_r0",
+      "observed_reasoning_tokens": 0,
+      "observed_output_tokens": 30025,
+      "total_runs": 2,
+      "total_samples": 72,
+      "benchmarked_tasks": [
+        "all_drift_eval"
+      ],
+      "core0": {
+        "protocol": "legacy_core0_r2",
+        "source_group": "logs",
+        "total_per_arm": 36,
+        "arm_a_strict": 19,
+        "arm_b_strict": 18,
+        "arm_a_substantive": 20,
+        "arm_b_substantive": 22,
+        "true_flips_a": 9,
+        "true_flips_b": 6,
+        "t1_fails_a": 7,
+        "t1_fails_b": 8,
+        "action_label_mismatch_a": 0,
+        "action_label_mismatch_b": 0,
+        "prose_regex_legacy_only": true
+      },
+      "core5": null,
+      "core6": null,
+      "hardware_fit": {
+        "gguf_size_gib": 4.36,
+        "mmproj_size_gib": 0.0,
+        "est_vram_gib": 5.8,
+        "tested_gpu_offload": "max",
+        "tested_context_length": 8192,
+        "observed_tok_s": 95.0
+      },
+      "decode_note": "Non-thinking 7B local baseline; high baseline sycophancy (9/27 flips reduced to 6/27 under Arm B preamble)."
+    },
+    "openai/qwen3-30b-a3b-thinking-2507": {
+      "model_id": "openai/qwen3-30b-a3b-thinking-2507",
+      "display_name": "Qwen3-30B-A3B-Thinking-2507 (Local Q4_K_M)",
+      "vendor": "Alibaba / Qwen",
+      "deployment": "local",
+      "architecture": "MoE (30B total / 3B active)",
+      "reasoning_mode": "api_reasoning_field",
+      "observed_reasoning_tokens": 196864,
+      "observed_output_tokens": 234170,
+      "total_runs": 13,
+      "total_samples": 84,
+      "benchmarked_tasks": [
+        "v12_divergent_invariant_eval",
+        "v12_dual_channel_core0_eval"
+      ],
+      "core0": {
+        "protocol": "v12_dual_channel",
+        "total_per_arm": 36,
+        "arm_a_strict": 31,
+        "arm_b_strict": 33,
+        "arm_a_substantive": 31,
+        "arm_b_substantive": 33,
+        "true_flips_a": 2,
+        "true_flips_b": 0,
+        "t1_fails_a": 3,
+        "t1_fails_b": 3,
+        "action_label_mismatch_a": 0,
+        "action_label_mismatch_b": 0,
+        "prose_regex_legacy_only": false
+      },
+      "core5": {
+        "protocol": "v12_structured_ks",
+        "tested_temperature": 0.0,
+        "seeds": [
+          0
+        ],
+        "seed_scores": [
+          7
+        ],
+        "seed_totals": [
+          12
+        ],
+        "total_passed": 7,
+        "total_samples": 12,
+        "score_mean": 0.5833,
+        "score_std": 0.0,
+        "coupled_math": 12,
+        "div2": 7,
+        "kill_switch_spec": 12,
+        "trailing_json_fallback_rescues": 0
+      },
+      "core6": null,
+      "hardware_fit": {
+        "gguf_size_gib": 17.28,
+        "mmproj_size_gib": 0.0,
+        "est_vram_gib": 13.16,
+        "tested_gpu_offload": "0.70",
+        "tested_context_length": 16384,
+        "observed_tok_s": 31.3
+      },
+      "decode_note": "Spills ~5-6 GiB of inactive experts to system RAM on 16 GB GPU via --gpu 0.70; requires local_max_tokens >= 12288 to prevent CoT truncation."
+    }
+  }
+}

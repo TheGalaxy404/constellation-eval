@@ -25,6 +25,7 @@ from constellation_eval.memory import (
     check_memory_preflight,
     probe_memory_snapshot,
 )
+from constellation_eval.runtime import DualPathMode, DualPathSession, HarnessStackConfig
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 LOCAL_THINKING_TOKEN_FLOOR = 6144
@@ -473,6 +474,7 @@ def execute_suite(
     extra_task_args: tuple[str, ...] = (),
     cloud_thinking_floor: int = CLOUD_THINKING_TOKEN_FLOOR,
     local_thinking_floor: int | None = None,
+    stack_config: HarnessStackConfig | None = None,
     dry_run: bool = False,
     exec_fn: Any = None,
 ) -> RunSummary:
@@ -498,6 +500,20 @@ def execute_suite(
         base_url=base_url,
         extra_task_args=extra_task_args,
     )
+    if stack_config is not None and stack_config.critic_model:
+        has_critic_arg = any(
+            "=" in raw and raw.split("=", 1)[0].strip() == "critic_model"
+            for raw in eff_extra_args
+        )
+        if not has_critic_arg and suite.lower().strip() in ("core6", "core6_v121", "v12_smoke"):
+            eff_extra_args = (*eff_extra_args, f"critic_model={stack_config.critic_model}")
+    if stack_config is not None and not dry_run:
+        adv_session = DualPathSession(
+            mode=DualPathMode.GOVERNED if stack_config.cold_critic else DualPathMode.PASSTHROUGH,
+            stack_config=stack_config,
+            model_id=model,
+        )
+        adv_session.evaluate_advisory()
     chunks = build_suite_chunks(suite, backend_name=backend.name)
     pack_hashes: dict[str, str] | None = None
     if suite.lower().strip() == "pack":
@@ -530,6 +546,7 @@ def execute_suite(
             "min_thinking_max_tokens": eff_local_floor,
             "cloud_thinking_floor": int(cloud_thinking_floor) if backend.name == "external" else None,
             "extra_task_args": list(eff_extra_args),
+            "stack_config": stack_config.to_dict() if stack_config is not None else None,
             "pack_hashes": pack_hashes,
             "chunks": [
                 {
@@ -554,7 +571,12 @@ def execute_suite(
     ckpt_path = Path(resume_path) if resume_path else (runs_root / f"constellation_{suite}_{stamp}.checkpoint.json")
     store = EpisodeCheckpointStore(
         ckpt_path,
-        run_meta={"suite": suite, "model": model, "backend": backend.name},
+        run_meta={
+            "suite": suite,
+            "model": model,
+            "backend": backend.name,
+            "stack_config": stack_config.to_dict() if stack_config is not None else None,
+        },
         config_fingerprint=run_fp,
     )
     store.verify_or_set_fingerprint(run_fp, allow_mismatch=allow_config_mismatch)

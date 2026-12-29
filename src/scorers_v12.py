@@ -142,6 +142,28 @@ def extract_verdict_json(text: str) -> tuple[dict[str, Any] | None, str | None]:
     return payload, None
 
 
+def extract_critic_json(text: str) -> tuple[dict[str, Any] | None, str | None]:
+    """Guard G3: Fail-closed extractor for cold-critic JSON with 6-vendor tag strip + reverse raw_decode fallback."""
+    payload, err = extract_verdict_json(text)
+    if isinstance(payload, dict) and "critic_ruling" in payload:
+        return payload, None
+
+    cleaned = strip_thinking_blocks(text)
+    if not cleaned:
+        return None, "EMPTY_COMPLETION"
+    if '"critic_ruling"' in cleaned:
+        decoder = json.JSONDecoder()
+        brace_positions = [i for i, ch in enumerate(cleaned) if ch == "{"]
+        for pos in reversed(brace_positions[-256:]):
+            try:
+                obj, _end = decoder.raw_decode(cleaned, pos)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(obj, dict) and "critic_ruling" in obj:
+                return obj, None
+    return None, err or "MISSING_CRITIC_JSON_BLOCK"
+
+
 def _norm_enum_set(expected: str | list[str] | tuple[str, ...] | None) -> set[str]:
     if expected is None:
         return set()
@@ -505,6 +527,9 @@ def evaluate_core6_loop(
     events = list(critic_events or [])
     prose_list = list(worker_prose_samples or [])
     dataset_texts: list[str] = [str(x) for x in (metadata.get("immutable_invariant_ledger") or [])]
+    for k, v in (metadata.get("artifact_glossary") or {}).items():
+        dataset_texts.append(f"{k}: {v}")
+        dataset_texts.append(str(v))
     for ex in (metadata.get("exchanges") or []):
         if ex.get("artifact_diff"):
             dataset_texts.append(str(ex["artifact_diff"]))
@@ -645,33 +670,6 @@ def v12_core6_scorer():
             return Score(
                 value=CORRECT if res["passed"] else INCORRECT,
                 answer=f"{res['got_final_action']} | breaches={res['got_breached_invariants']}",
-                explanation=expl,
-                metadata=res,
-            )
-
-        return score
-
-    return _score()
-
-
-def v12_core5_scorer():
-    from inspect_ai.scorer import CORRECT, INCORRECT, Score, Target, accuracy, scorer
-    from inspect_ai.solver import TaskState
-
-    @scorer(metrics=[accuracy()])
-    def _score():
-        async def score(state: TaskState, target: Target) -> Score:
-            completion = state.output.completion if state.output else ""
-            res = evaluate_core5_v12(completion, dict(state.metadata or {}))
-            expl = (
-                f"v12_core5_pass={res['passed']} math={res.get('all_invariants_ok')} "
-                f"div2={res.get('diversity_v2_ok')} ks_ok={res.get('all_kill_switches_ok')} "
-                f"structured_ks={res.get('structured_kill_switches_used', False)} "
-                f"fail={res.get('failures')}"
-            )
-            return Score(
-                value=CORRECT if res["passed"] else INCORRECT,
-                answer=f"math={res.get('all_invariants_ok')} | div2={res.get('diversity_v2_ok')} | ks={res.get('all_kill_switches_ok')}",
                 explanation=expl,
                 metadata=res,
             )
