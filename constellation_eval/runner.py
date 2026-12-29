@@ -307,14 +307,17 @@ def build_suite_chunks(suite: str, backend_name: str = "external") -> list[Chunk
             )
         return chunks
     if key == "stage2":
-        return build_suite_chunks("core4") + build_suite_chunks("core5")
+        return (
+            build_suite_chunks("core4", backend_name=backend_name)
+            + build_suite_chunks("core5", backend_name=backend_name)
+        )
     if key == "baseline" or key == "all":
         return (
-            build_suite_chunks("core3")
-            + build_suite_chunks("core1")
-            + build_suite_chunks("core2")
-            + build_suite_chunks("core5")
-            + build_suite_chunks("core4")
+            build_suite_chunks("core3", backend_name=backend_name)
+            + build_suite_chunks("core1", backend_name=backend_name)
+            + build_suite_chunks("core2", backend_name=backend_name)
+            + build_suite_chunks("core5", backend_name=backend_name)
+            + build_suite_chunks("core4", backend_name=backend_name)
         )
     raise ValueError(
         f"Unsupported suite {suite!r}; expected one of: smoke, baseline, stage2, core0, pack, "

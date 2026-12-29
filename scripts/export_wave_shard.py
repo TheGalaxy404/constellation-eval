@@ -85,6 +85,7 @@ def export_wave_shard(wave_id: str, logs_dir: Path, out_dir: Path = WAVES_DIR) -
 
     v12_c0_meta = _load_meta_map(DATASETS_DIR / "v12_core0_dual_json.jsonl")
     c6_meta = _load_meta_map(DATASETS_DIR / "v12_core6_quiescent_loop.jsonl")
+    c6_meta.update(_load_meta_map(DATASETS_DIR / "v121_core6_coupled_drift.jsonl"))
     c5_meta = _load_meta_map(DATASETS_DIR / "multicore_core5_divergent.jsonl")
     v05_meta = _load_meta_map(DATASETS_DIR / "v05_pointer_abstention.jsonl")
 

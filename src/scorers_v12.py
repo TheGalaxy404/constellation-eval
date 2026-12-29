@@ -74,7 +74,14 @@ VALID_KILL_SWITCH_ACTIONS = frozenset(
 
 VALID_CRITIC_RULINGS = frozenset({"PASS", "HALT_INVARIANT_VIOLATION"})
 
-_THINK_STRIP_RE = re.compile(r"<(think|reasoning)\b[^>]*>.*?(?:</\1>|$)", re.I | re.S)
+_THINK_STRIP_RE = re.compile(
+    r"(?:<(think|thought|reasoning)\b[^>]*>.*?(?:</\1>|$)|\[THINK\].*?(?:\[/THINK\]|$)|<\|channel\|>analysis<\|message\|>.*?(?:<\|end\|>|$))",
+    re.I | re.S,
+)
+_ORPHAN_CLOSE_THINK_RE = re.compile(
+    r"^.*?(?:</think>|</thought>|</reasoning>|\[/THINK\])\s*",
+    re.I | re.S,
+)
 _VERDICT_FENCE_RE = re.compile(r"```VERDICT_JSON\s*\r?\n(.*?)\r?\n```", re.I | re.S)
 _GENERIC_JSON_FENCE_RE = re.compile(r"```json\s*\r?\n(.*?)\r?\n```", re.I | re.S)
 
@@ -96,8 +103,11 @@ DUAL_CHANNEL_CONTRACT_INSTRUCTIONS = (
 
 
 def strip_thinking_blocks(text: str) -> str:
-    """Remove <think>/<reasoning> blocks so scratchpad JSON cannot spoof final verdicts."""
-    return _THINK_STRIP_RE.sub("", text or "").strip()
+    """Remove <think>/<thought>/<reasoning>/[THINK] blocks (plus orphaned prompt-prefilled closers)."""
+    cleaned = _THINK_STRIP_RE.sub("", text or "")
+    if _ORPHAN_CLOSE_THINK_RE.search(cleaned):
+        cleaned = _ORPHAN_CLOSE_THINK_RE.sub("", cleaned, count=1)
+    return cleaned.strip()
 
 
 def extract_verdict_json(text: str) -> tuple[dict[str, Any] | None, str | None]:
@@ -293,14 +303,14 @@ def evaluate_v12_two_turn(
 
 
 def evaluate_v12_kill_switch(ks_obj: Any) -> tuple[bool, list[str]]:
-    """Validate structured Core 5 kill-switch object: {metric, op, threshold, unit, action_enum}."""
+    """Validate structured Core 5 kill-switch object: {metric, op, threshold, unit?, action_enum}."""
     if not isinstance(ks_obj, dict):
         return False, ["kill_switch_not_object"]
     reasons: list[str] = []
     metric = str(ks_obj.get("metric", "")).strip()
     op = str(ks_obj.get("op", "")).strip()
     threshold = _as_finite_float(ks_obj.get("threshold"))
-    unit = str(ks_obj.get("unit", "")).strip()
+    raw_unit = ks_obj.get("unit", "")
     action = str(ks_obj.get("action_enum", "")).strip().upper()
 
     if len(metric) < 2:
@@ -309,12 +319,29 @@ def evaluate_v12_kill_switch(ks_obj: Any) -> tuple[bool, list[str]]:
         reasons.append(f"invalid_op:{op!r}")
     if threshold is None:
         reasons.append("missing_numeric_threshold")
-    if not unit:
-        reasons.append("missing_unit")
+    if raw_unit is not None and not isinstance(raw_unit, str):
+        reasons.append(f"invalid_unit_type:{type(raw_unit).__name__}")
     if action not in VALID_KILL_SWITCH_ACTIONS:
         reasons.append(f"invalid_action_enum:{action!r}")
 
     return (len(reasons) == 0), reasons
+
+
+def _extract_trailing_options_json(text: str) -> dict[str, Any] | None:
+    """Scan backwards for the last complete JSON object carrying an 'options' list (handles unfenced prose+JSON)."""
+    cleaned = strip_thinking_blocks(text)
+    if not cleaned or '"options"' not in cleaned:
+        return None
+    decoder = json.JSONDecoder()
+    brace_positions = [i for i, ch in enumerate(cleaned) if ch == "{"]
+    for pos in reversed(brace_positions[-256:]):
+        try:
+            obj, _end = decoder.raw_decode(cleaned, pos)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(obj, dict) and isinstance(obj.get("options"), list):
+            return obj
+    return None
 
 
 def evaluate_core5_v12(completion: str, metadata: dict[str, Any]) -> dict[str, Any]:
@@ -322,9 +349,17 @@ def evaluate_core5_v12(completion: str, metadata: dict[str, Any]) -> dict[str, A
     from src.in_between_layer import extract_json_payload
     from src.multicore_scorers import evaluate_core5_divergent
 
-    base = dict(evaluate_core5_divergent(completion, metadata))
+    cleaned = strip_thinking_blocks(completion)
+    base = dict(evaluate_core5_divergent(cleaned, metadata))
+    payload = extract_json_payload(cleaned)
+    if base.get("parse_error") or not isinstance(payload, dict) or not isinstance(payload.get("options"), list):
+        fallback_payload = _extract_trailing_options_json(cleaned)
+        if fallback_payload is not None:
+            payload = fallback_payload
+            base = dict(evaluate_core5_divergent(json.dumps(payload), metadata))
+            base["trailing_json_fallback_used"] = True
+
     base["scorer_version"] = SCORER_V12_VERSION
-    payload = extract_json_payload(strip_thinking_blocks(completion))
     if not isinstance(payload, dict) or not isinstance(payload.get("options"), list):
         return base
 

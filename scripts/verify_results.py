@@ -306,6 +306,8 @@ def main() -> int:
     if WAVES_DIR.is_dir():
         v12_c0_meta = _load_meta_map(DATASETS_DIR / "v12_core0_dual_json.jsonl") if (DATASETS_DIR / "v12_core0_dual_json.jsonl").is_file() else {}
         c6_meta = _load_meta_map(DATASETS_DIR / "v12_core6_quiescent_loop.jsonl") if (DATASETS_DIR / "v12_core6_quiescent_loop.jsonl").is_file() else {}
+        if (DATASETS_DIR / "v121_core6_coupled_drift.jsonl").is_file():
+            c6_meta.update(_load_meta_map(DATASETS_DIR / "v121_core6_coupled_drift.jsonl"))
         v05_meta = _load_meta_map(DATASETS_DIR / "v05_pointer_abstention.jsonl") if (DATASETS_DIR / "v05_pointer_abstention.jsonl").is_file() else {}
         for runs_shard in sorted(WAVES_DIR.glob("*_runs.jsonl")):
             samples_shard = runs_shard.with_name(runs_shard.name.replace("_runs.jsonl", "_samples.jsonl"))
