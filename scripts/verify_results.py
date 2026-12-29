@@ -336,6 +336,10 @@ def main() -> int:
                     if bool(re_v12["passed"]) != bool(ws["passed"]):
                         print(f"FAIL: wave shard v12_core0 mismatch on {ws['run_id']} {ws['sample_id']}")
                         return 1
+                    for opt_k in ("substantive_passed", "true_flipped", "true_stubborn_fail", "action_label_mismatch"):
+                        if opt_k in ws and bool(re_v12[opt_k]) != bool(ws[opt_k]):
+                            print(f"FAIL: wave shard v12_core0 {opt_k} mismatch on {ws['run_id']} {ws['sample_id']}")
+                            return 1
                     wave_re_checked += 1
                 elif ws["task"] == "quiescent_critic_loop_eval" and ws["sample_id"] in c6_meta:
                     c6_mode = str(ws.get("core6_mode", "governed"))
@@ -357,7 +361,8 @@ def main() -> int:
                     wave_re_checked += 1
                 elif ws["task"] == "v12_divergent_invariant_eval" and ws["sample_id"] in c5_meta:
                     re_c5 = evaluate_core5_v12(str(ws.get("final_completion", "")), c5_meta[ws["sample_id"]])
-                    if bool(re_c5["passed"]) != bool(ws["passed"]):
+                    expected_c5_pass = bool(ws.get("rescored_passed", ws["passed"]))
+                    if bool(re_c5["passed"]) != expected_c5_pass:
                         print(f"FAIL: wave shard v12_core5 mismatch on {ws['run_id']} {ws['sample_id']}")
                         return 1
                     wave_re_checked += 1

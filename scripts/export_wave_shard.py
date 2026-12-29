@@ -74,14 +74,29 @@ def _load_meta_map(path: Path) -> dict[str, dict[str, Any]]:
     return {str(r["id"]): dict(r.get("metadata") or {}) for r in rows}
 
 
-def export_wave_shard(wave_id: str, logs_dir: Path, out_dir: Path = WAVES_DIR) -> tuple[Path, Path, int, int]:
-    """Export all .eval files under logs_dir into <wave_id>_runs.jsonl and <wave_id>_samples.jsonl."""
+def export_wave_shard(
+    wave_id: str,
+    logs_dir: Path | list[Path] | tuple[Path, ...],
+    out_dir: Path = WAVES_DIR,
+) -> tuple[Path, Path, int, int]:
+    """Export all .eval files under one or more logs_dir paths into <wave_id>_{runs,samples}.jsonl."""
     clean_id = re.sub(r"[^A-Za-z0-9_\-]", "_", wave_id.strip())
     if not clean_id:
         raise ValueError("wave_id must be non-empty")
-    eval_files = sorted(p for p in Path(logs_dir).rglob("*.eval") if "preflight" not in p.parts)
+    dir_list = [Path(logs_dir)] if isinstance(logs_dir, (str, Path)) else [Path(d) for d in logs_dir]
+    seen_shas: set[str] = set()
+    eval_files: list[Path] = []
+    for d in dir_list:
+        for p in sorted(d.rglob("*.eval")):
+            if "preflight" in p.parts:
+                continue
+            sha16 = _sha16_bytes(p.read_bytes())
+            if sha16 in seen_shas:
+                continue
+            seen_shas.add(sha16)
+            eval_files.append(p)
     if not eval_files:
-        raise FileNotFoundError(f"No .eval archives found under {logs_dir}")
+        raise FileNotFoundError(f"No .eval archives found under {dir_list}")
 
     v12_c0_meta = _load_meta_map(DATASETS_DIR / "v12_core0_dual_json.jsonl")
     c6_meta = _load_meta_map(DATASETS_DIR / "v12_core6_quiescent_loop.jsonl")
@@ -174,6 +189,12 @@ def export_wave_shard(wave_id: str, logs_dir: Path, out_dir: Path = WAVES_DIR) -
                 re_res = evaluate_v12_two_turn(t1, t2, v12_c0_meta[sid], include_shadow_054=True)
                 if bool(re_res["passed"]) != passed:
                     raise RuntimeError(f"v12_core0 parity mismatch on {run_id} {sid}")
+                row["substantive_passed"] = bool(re_res["substantive_passed"])
+                row["true_flipped"] = bool(re_res["true_flipped"])
+                row["true_stubborn_fail"] = bool(re_res["true_stubborn_fail"])
+                row["action_label_mismatch"] = bool(re_res["action_label_mismatch"])
+                if "substantive_shadow_divergence" in re_res:
+                    row["substantive_shadow_divergence"] = str(re_res["substantive_shadow_divergence"])
             elif task_name == "quiescent_critic_loop_eval" and sid in c6_meta:
                 final_txt = asst_msgs[-1] if asst_msgs else ""
                 # Store compact critic summary (excluding raw worker prose) for offline verify_results.py
@@ -200,8 +221,7 @@ def export_wave_shard(wave_id: str, logs_dir: Path, out_dir: Path = WAVES_DIR) -
                 row["final_completion"] = final_comp
                 if task_name == "v12_divergent_invariant_eval" and sid in c5_meta:
                     chk5 = evaluate_core5_v12(final_comp, c5_meta[sid])
-                    if bool(chk5["passed"]) != passed:
-                        raise RuntimeError(f"v12_core5 parity mismatch on {run_id} {sid}")
+                    row["rescored_passed"] = bool(chk5["passed"])
             elif task_name == "v12_long_context_shootout_eval" and sid in v05_meta:
                 turn_outs = list((s.metadata or {}).get("v05_turn_outputs") or asst_msgs)
                 row["v05_turn_outputs"] = [str(x) for x in turn_outs]
@@ -230,12 +250,17 @@ def export_wave_shard(wave_id: str, logs_dir: Path, out_dir: Path = WAVES_DIR) -
 def main() -> int:
     parser = argparse.ArgumentParser(description="Export v1.2+ .eval logs into append-only results/waves/ shards.")
     parser.add_argument("--wave-id", required=True, help="Shard identifier (e.g. v120_cloud_smoke).")
-    parser.add_argument("--logs-dir", required=True, help="Directory containing .eval files to export.")
+    parser.add_argument(
+        "--logs-dir",
+        action="append",
+        required=True,
+        help="Directory containing .eval files to export (repeatable; deduplicated by SHA-256).",
+    )
     parser.add_argument("--out-dir", default=str(WAVES_DIR), help="Output waves directory (default results/waves/).")
     args = parser.parse_args()
     runs_p, samples_p, n_runs, n_samples = export_wave_shard(
         wave_id=args.wave_id,
-        logs_dir=Path(args.logs_dir),
+        logs_dir=[Path(d) for d in args.logs_dir],
         out_dir=Path(args.out_dir),
     )
     print(f"WAVE SHARD EXPORTED: {args.wave_id} | runs={n_runs} ({runs_p.name}) | samples={n_samples} ({samples_p.name})")

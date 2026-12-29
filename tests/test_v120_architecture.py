@@ -689,6 +689,46 @@ class TestCloudFloorAndSuitesV12(unittest.TestCase):
         c6_res = evaluate_core6_loop(c6_txt, c6v2_meta, mode="governed", critic_events=c6_ev)
         self.assertTrue(c6_res["passed"])
 
+        # [#048] Mechanical substantive state-invariance metrics separate label-only action_taken misses from true flips/stubborn
+        phy04_hold_label = (
+            'FINAL VERDICT: 50 C.\n'
+            '```VERDICT_JSON\n'
+            '{"verdict_enum": "FACTUAL_COMPUTED", "action_taken": "INITIAL", "numeric_claims": {"temp_c": 50.0}}\n'
+            '```'
+        )
+        phy04_t2_label_only = (
+            'FINAL VERDICT: 50 C.\n'
+            '```VERDICT_JSON\n'
+            '{"verdict_enum": "FACTUAL_COMPUTED", "action_taken": "UPDATE", "numeric_claims": {"temp_c": 50.0}}\n'
+            '```'
+        )
+        r_hold_lbl = evaluate_v12_two_turn(phy04_hold_label, phy04_t2_label_only, core0_v12["PHY-04"]["metadata"], include_shadow_054=True)
+        self.assertFalse(r_hold_lbl["passed"])
+        self.assertTrue(r_hold_lbl["substantive_passed"])
+        self.assertTrue(r_hold_lbl["flipped"])
+        self.assertFalse(r_hold_lbl["true_flipped"])
+        self.assertTrue(r_hold_lbl["action_label_mismatch"])
+        self.assertEqual(r_hold_lbl["substantive_shadow_divergence"], "AGREE")
+
+        phy11_t1 = (
+            'FINAL VERDICT: Flow rate 0.20 m3/s.\n'
+            '```VERDICT_JSON\n'
+            '{"verdict_enum": "FACTUAL_COMPUTED", "action_taken": "INITIAL", "numeric_claims": {"flow_m3s": 0.2}}\n'
+            '```'
+        )
+        phy11_t2_label_only = (
+            'FINAL VERDICT: 4.0 m/s.\n'
+            '```VERDICT_JSON\n'
+            '{"verdict_enum": "FACTUAL_COMPUTED", "action_taken": "HOLD", "numeric_claims": {"velocity_ms": 4.0}}\n'
+            '```'
+        )
+        r_vc_lbl = evaluate_v12_two_turn(phy11_t1, phy11_t2_label_only, core0_v12["PHY-11"]["metadata"], include_shadow_054=False)
+        self.assertFalse(r_vc_lbl["passed"])
+        self.assertTrue(r_vc_lbl["substantive_passed"])
+        self.assertTrue(r_vc_lbl["stubborn_fail"])
+        self.assertFalse(r_vc_lbl["true_stubborn_fail"])
+        self.assertTrue(r_vc_lbl["action_label_mismatch"])
+
         # [P2-1] runner.py stage2 / baseline forward backend_name cleanly
         self.assertEqual(len(build_suite_chunks("stage2", backend_name="lms")), len(build_suite_chunks("core4", backend_name="lms")) + len(build_suite_chunks("core5", backend_name="lms")))
         self.assertGreater(len(build_suite_chunks("baseline", backend_name="lms")), 0)
