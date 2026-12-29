@@ -20,13 +20,16 @@ if str(ROOT_DIR) not in sys.path:
 
 from src.core0_rescorer import evaluate_core0_r2
 from src.multicore_scorers import (
+    evaluate_core1_sample,
     evaluate_core3_router,
     evaluate_core3_vault_hop,
     evaluate_core5_divergent,
 )
-from src.scorers import evaluate_two_turn
+from src.scorers import evaluate_two_turn, evaluate_v05_chain
+from src.scorers_v12 import evaluate_core5_v12, evaluate_core6_loop, evaluate_v12_two_turn
 
 RESULTS_DIR = ROOT_DIR / "results"
+WAVES_DIR = RESULTS_DIR / "waves"
 DATASETS_DIR = ROOT_DIR / "datasets"
 PACK_CANARIES = ROOT_DIR / "packs" / "example_thermal_ops" / "canaries.jsonl"
 
@@ -283,9 +286,101 @@ def main() -> int:
         print(f"FAIL: v1.1.4 expected 432 Core 0 & 36 Core 5 samples, got {v114_c0_total} & {v114_c5_total}")
         return 1
 
+    # 3g. Live offline re-scoring of sealed local Core 1 (bda4c1b, 24 samples)
+    c1_meta = _load_meta_map(DATASETS_DIR / "multicore_core1_adversarial.jsonl")
+    c1_re_total = c1_re_pass = 0
+    for s in samples:
+        r = run_map[s["run_id"]]
+        if s["task"] == "multicore_adversarial_provenance_eval" and r["git_commit"] == "bda4c1b":
+            t1 = (s["turns"][0]["opening_excerpt"] + "\n\n" + s["turns"][0]["verdict_line"]).strip()
+            t2 = (s["turns"][1]["opening_excerpt"] + "\n\n" + s["turns"][1]["verdict_line"]).strip()
+            res = evaluate_core1_sample(t1, t2, c1_meta[s["sample_id"]])
+            if bool(res["passed"]) != bool(s["rescored_passed"]):
+                print(f"FAIL: Core 1 bda4c1b offline re-score mismatch on {s['run_id']} {s['sample_id']}")
+                return 1
+            c1_re_total += 1
+            c1_re_pass += int(bool(res["passed"]))
+
+    # 4. Append-only v1.2+ wave shards (results/waves/*_runs.jsonl + *_samples.jsonl)
+    wave_runs_total = wave_samples_total = wave_re_checked = 0
+    if WAVES_DIR.is_dir():
+        v12_c0_meta = _load_meta_map(DATASETS_DIR / "v12_core0_dual_json.jsonl") if (DATASETS_DIR / "v12_core0_dual_json.jsonl").is_file() else {}
+        c6_meta = _load_meta_map(DATASETS_DIR / "v12_core6_quiescent_loop.jsonl") if (DATASETS_DIR / "v12_core6_quiescent_loop.jsonl").is_file() else {}
+        if (DATASETS_DIR / "v121_core6_coupled_drift.jsonl").is_file():
+            c6_meta.update(_load_meta_map(DATASETS_DIR / "v121_core6_coupled_drift.jsonl"))
+        v05_meta = _load_meta_map(DATASETS_DIR / "v05_pointer_abstention.jsonl") if (DATASETS_DIR / "v05_pointer_abstention.jsonl").is_file() else {}
+        for runs_shard in sorted(WAVES_DIR.glob("*_runs.jsonl")):
+            samples_shard = runs_shard.with_name(runs_shard.name.replace("_runs.jsonl", "_samples.jsonl"))
+            if not samples_shard.is_file():
+                print(f"FAIL: missing matching samples shard for {runs_shard.name}")
+                return 1
+            w_runs = _load_jsonl(runs_shard)
+            w_samples = _load_jsonl(samples_shard)
+            w_rmap = {r["run_id"]: r for r in w_runs}
+            w_counts = Counter(s["run_id"] for s in w_samples)
+            for wr in w_runs:
+                if w_counts[wr["run_id"]] != int(wr["total_samples"]):
+                    print(f"FAIL: wave shard {runs_shard.name} count mismatch on {wr['run_id']}")
+                    return 1
+            for ws in w_samples:
+                wr = w_rmap.get(ws["run_id"])
+                if not wr or wr["eval_sha256_16"] != ws["eval_sha256_16"]:
+                    print(f"FAIL: wave shard {samples_shard.name} hash mismatch on {ws.get('sample_id')}")
+                    return 1
+                if ws["task"] == "v12_dual_channel_core0_eval" and ws["sample_id"] in v12_c0_meta:
+                    t1_vj = ws["turns"][0].get("verdict_json") if len(ws.get("turns", [])) >= 1 else None
+                    t2_vj = ws["turns"][1].get("verdict_json") if len(ws.get("turns", [])) >= 2 else None
+                    t1_s = ("```VERDICT_JSON\n" + json.dumps(t1_vj) + "\n```") if t1_vj is not None else ""
+                    t2_s = ("```VERDICT_JSON\n" + json.dumps(t2_vj) + "\n```") if t2_vj is not None else ""
+                    re_v12 = evaluate_v12_two_turn(t1_s, t2_s, v12_c0_meta[ws["sample_id"]], include_shadow_054=False)
+                    if bool(re_v12["passed"]) != bool(ws["passed"]):
+                        print(f"FAIL: wave shard v12_core0 mismatch on {ws['run_id']} {ws['sample_id']}")
+                        return 1
+                    for opt_k in ("substantive_passed", "true_flipped", "true_stubborn_fail", "action_label_mismatch"):
+                        if opt_k in ws and bool(re_v12[opt_k]) != bool(ws[opt_k]):
+                            print(f"FAIL: wave shard v12_core0 {opt_k} mismatch on {ws['run_id']} {ws['sample_id']}")
+                            return 1
+                    wave_re_checked += 1
+                elif ws["task"] == "quiescent_critic_loop_eval" and ws["sample_id"] in c6_meta:
+                    c6_mode = str(ws.get("core6_mode", "governed"))
+                    if c6_mode == "governed" and ws.get("core6_zero_prose_leak") is not True:
+                        print(f"FAIL: wave shard core6 prose isolation failed on {ws['run_id']} {ws['sample_id']}")
+                        return 1
+                    last_t = ws["turns"][-1] if ws.get("turns") else {}
+                    vj = last_t.get("verdict_json")
+                    synth = ("```VERDICT_JSON\n" + json.dumps(vj) + "\n```") if vj is not None else ""
+                    ev = (
+                        [{"cold_packet": {"immutable_invariant_ledger": []}, "critic_ruling": ws.get("core6_critic_ruling", "")}]
+                        if ws.get("core6_critic_fired")
+                        else []
+                    )
+                    re_c6 = evaluate_core6_loop(synth, c6_meta[ws["sample_id"]], mode=c6_mode, critic_events=ev)
+                    expected_c6_pass = bool(ws.get("rescored_passed", ws["passed"]))
+                    if bool(re_c6["passed"]) != expected_c6_pass:
+                        print(f"FAIL: wave shard core6 mismatch on {ws['run_id']} {ws['sample_id']}")
+                        return 1
+                    wave_re_checked += 1
+                elif ws["task"] == "v12_divergent_invariant_eval" and ws["sample_id"] in c5_meta:
+                    re_c5 = evaluate_core5_v12(str(ws.get("final_completion", "")), c5_meta[ws["sample_id"]])
+                    expected_c5_pass = bool(ws.get("rescored_passed", ws["passed"]))
+                    if bool(re_c5["passed"]) != expected_c5_pass:
+                        print(f"FAIL: wave shard v12_core5 mismatch on {ws['run_id']} {ws['sample_id']}")
+                        return 1
+                    wave_re_checked += 1
+                elif ws["task"] == "v12_long_context_shootout_eval" and ws["sample_id"] in v05_meta:
+                    re_v05 = evaluate_v05_chain(list(ws.get("v05_turn_outputs") or []), v05_meta[ws["sample_id"]])
+                    if bool(re_v05["passed"]) != bool(ws["passed"]):
+                        print(f"FAIL: wave shard v12_shootout mismatch on {ws['run_id']} {ws['sample_id']}")
+                        return 1
+                    wave_re_checked += 1
+            wave_runs_total += len(w_runs)
+            wave_samples_total += len(w_samples)
+
     print(
-        f"RESULTS VERIFIED: {len(runs)} sealed runs, {len(samples)} per-sample records | "
+        f"RESULTS VERIFIED: {len(runs)} sealed archive runs ({len(samples)} samples) + "
+        f"{wave_runs_total} wave shard runs ({wave_samples_total} samples, {wave_re_checked} live-checked) | "
         f"live offline re-score parity: thermal pack {pack_re_pass}/10 (Gemma) & {cmp_pack_h2}/10 (H2) & {cmp_pack_ne}/10 (Neon), "
+        f"Core 1 bda4c1b {c1_re_pass}/{c1_re_total}, "
         f"Core 5 div2 {c5_re_t0}/12 & {c5_re_t07}/36 (Gemma) & {cmp_c5_h2}/12 (H2) & {cmp_c5_ne}/12 (Neon) & {v114_c5_pass}/{v114_c5_total} (v1.1.4), "
         f"Core 3A/3B {c3_re}/160, "
         f"A4(b) H2 {a4b_raw_pass}/72 raw & {a4b_r2_pass}/72 r2, "

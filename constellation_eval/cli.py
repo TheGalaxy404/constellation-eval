@@ -16,11 +16,13 @@ from constellation_eval.memory import (
     probe_memory_snapshot,
 )
 from constellation_eval.runner import (
+    CLOUD_THINKING_TOKEN_FLOOR,
     REPO_ROOT,
     ExternalBackend,
     LmsBackend,
     build_inspect_command,
     build_suite_chunks,
+    enforce_thinking_token_floor,
     execute_suite,
     resolve_effective_task_args,
     should_force_chat_completions,
@@ -103,7 +105,12 @@ def _cmd_preflight(args: argparse.Namespace) -> int:
 def _cmd_run(args: argparse.Namespace) -> int:
     if args.backend == "lms":
         model_id = args.model.removeprefix("openai/")
-        backend = LmsBackend(model_id=model_id, server_port=args.server_port)
+        backend = LmsBackend(
+            model_id=model_id,
+            server_port=args.server_port,
+            gpu_offload=args.gpu_offload,
+            context_length_override=args.local_context_length,
+        )
         eff_base_url = args.base_url if args.base_url is not None else f"http://127.0.0.1:{args.server_port}/v1"
         eff_api_key = args.api_key if args.api_key is not None else "lm-studio"
     else:
@@ -120,23 +127,39 @@ def _cmd_run(args: argparse.Namespace) -> int:
     )
 
     if args.dry_run:
-        chunks = build_suite_chunks(args.suite)
+        chunks = build_suite_chunks(args.suite, backend_name=backend.name)
         logs_dir = Path(args.logs_dir) if args.logs_dir else (REPO_ROOT / "logs")
         eff_dry_args = resolve_effective_task_args(
             backend_name=backend.name,
             base_url=eff_base_url,
             extra_task_args=extra_task_args,
         )
-        print(f"DRY-RUN suite={args.suite} | backend={backend.name} | chunks={len(chunks)}")
+        local_floor = int(args.local_max_tokens) if args.local_max_tokens is not None else 6144
+        gpu_note = f" | gpu_offload={backend.gpu_offload}" if backend.name == "lms" else ""
+        print(f"DRY-RUN suite={args.suite} | backend={backend.name}{gpu_note} | chunks={len(chunks)}")
         for c in chunks:
+            eff_ctx = (
+                backend.context_length_override
+                if (backend.name == "lms" and backend.context_length_override is not None)
+                else c.context_length
+            )
+            eff_max = enforce_thinking_token_floor(
+                c,
+                min_floor=local_floor,
+                backend_name=backend.name,
+                cloud_min_floor=int(args.cloud_max_tokens),
+            )
             cmd = build_inspect_command(
                 c,
                 model=args.model,
                 logs_dir=logs_dir,
                 force_chat_completions=eff_force_chat,
+                min_thinking_floor=local_floor,
                 extra_task_args=eff_dry_args,
+                backend_name=backend.name,
+                cloud_thinking_floor=int(args.cloud_max_tokens),
             )
-            print(f"  - {c.label} (-c {c.context_length}, max_tokens={c.max_tokens}): {' '.join(cmd)}")
+            print(f"  - {c.label} (-c {eff_ctx}, max_tokens={eff_max}): {' '.join(cmd)}")
         return 0
 
     mem_cfg = MemoryEnvelopeConfig(
@@ -159,6 +182,8 @@ def _cmd_run(args: argparse.Namespace) -> int:
         force_chat_completions=eff_force_chat,
         allow_config_mismatch=bool(args.allow_resume_mismatch),
         extra_task_args=extra_task_args,
+        cloud_thinking_floor=int(args.cloud_max_tokens),
+        local_thinking_floor=int(args.local_max_tokens) if args.local_max_tokens is not None else None,
         dry_run=False,
     )
     print(
@@ -229,7 +254,24 @@ def build_parser() -> argparse.ArgumentParser:
     p_run.add_argument(
         "--suite",
         default="smoke",
-        choices=("smoke", "baseline", "stage2", "core0", "pack", "core1", "core2", "core3", "core4", "core5"),
+        choices=(
+            "smoke",
+            "baseline",
+            "stage2",
+            "core0",
+            "pack",
+            "v12_core0",
+            "v12_core5",
+            "core6",
+            "core6_v121",
+            "v12_shootout",
+            "v12_smoke",
+            "core1",
+            "core2",
+            "core3",
+            "core4",
+            "core5",
+        ),
     )
     p_run.add_argument("--backend", default="lms", choices=("lms", "external"))
     p_run.add_argument("--model", default="openai/google/gemma-4-26b-a4b-qat")
@@ -260,6 +302,29 @@ def build_parser() -> argparse.ArgumentParser:
         type=float,
         default=0.88,
         help="Soft between-chunk commit cooldown ratio against configured max OS commit (default 0.88).",
+    )
+    p_run.add_argument(
+        "--gpu-offload",
+        default="max",
+        help="LM Studio --gpu offload value persisted across every chunk reload ('max', 'off', 'auto', or ratio in (0, 1] such as '0.70').",
+    )
+    p_run.add_argument(
+        "--local-max-tokens",
+        type=int,
+        default=None,
+        help="Optional minimum max_tokens floor override for local --backend lms thinking chunks (e.g. 12288 for uncapped reasoning models).",
+    )
+    p_run.add_argument(
+        "--local-context-length",
+        type=int,
+        default=None,
+        help="Optional -c context length override for --backend lms chunk loads (e.g. 16384).",
+    )
+    p_run.add_argument(
+        "--cloud-max-tokens",
+        type=int,
+        default=CLOUD_THINKING_TOKEN_FLOOR,
+        help=f"Minimum max_tokens floor for thinking chunks under --backend external (default {CLOUD_THINKING_TOKEN_FLOOR}; local --backend lms stays at 6144/8192 unless overridden).",
     )
     p_run.add_argument("--skip-memory-gate", action="store_true")
     p_run.add_argument("--allow-responses-api", action="store_true", help="Omit -M responses_api=false.")
