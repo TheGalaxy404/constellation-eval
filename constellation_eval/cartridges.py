@@ -53,12 +53,28 @@ class SpecialtyCartridge:
     canaries: tuple[dict[str, Any], ...]
 
 
+def sha256_bytes_hex(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest().upper()
+
+
 def sha256_file_hex(path: Path) -> str:
     h = hashlib.sha256()
     with path.open("rb") as fh:
         for chunk in iter(lambda: fh.read(65536), b""):
             h.update(chunk)
     return h.hexdigest().upper()
+
+
+def _read_contained_pack_bytes(path: Path, pack_root: Path) -> bytes:
+    """Reject symlinks and out-of-root escapes, reading verified bytes in a single open (no TOCTOU)."""
+    if path.is_symlink():
+        raise ValueError(f"Cartridge file must not be a symlink: {path}")
+    resolved = path.resolve()
+    if not resolved.is_relative_to(pack_root):
+        raise ValueError(f"Cartridge file escapes pack root: {path} -> {resolved}")
+    if not resolved.is_file():
+        raise FileNotFoundError(f"Cartridge missing required file: {path}")
+    return resolved.read_bytes()
 
 
 def approx_token_count(text: str) -> int:
@@ -185,16 +201,20 @@ def _require_manifest_str(raw_manifest: dict[str, Any], key: str, default: str, 
 
 
 def load_cartridge(pack_dir: Path | str, verify_hashes: bool = True) -> SpecialtyCartridge:
-    """Load and fail-closed validate a specialty cartridge directory."""
-    root = Path(pack_dir).resolve()
+    """Load and fail-closed validate a specialty cartridge directory (symlink-safe, single-read SHA-256)."""
+    raw_root = Path(pack_dir)
+    if raw_root.is_symlink():
+        raise ValueError(f"Cartridge directory must not be a symlink: {raw_root}")
+    root = raw_root.resolve()
     manifest_p = root / "manifest.json"
     corpus_p = root / "corpus.txt"
     canaries_p = root / "canaries.jsonl"
-    for p in (manifest_p, corpus_p, canaries_p):
-        if not p.is_file():
-            raise FileNotFoundError(f"Cartridge missing required file: {p}")
 
-    raw_manifest = json.loads(manifest_p.read_text(encoding="utf-8"))
+    manifest_bytes = _read_contained_pack_bytes(manifest_p, root)
+    corpus_bytes = _read_contained_pack_bytes(corpus_p, root)
+    canaries_bytes = _read_contained_pack_bytes(canaries_p, root)
+
+    raw_manifest = json.loads(manifest_bytes.decode("utf-8"))
     if not isinstance(raw_manifest, dict):
         raise ValueError("Cartridge manifest.json must contain a JSON object")
     raw_hashes = raw_manifest.get("sha256")
@@ -203,8 +223,8 @@ def load_cartridge(pack_dir: Path | str, verify_hashes: bool = True) -> Specialt
     raw_canaries_sha = hashes.get("canaries.jsonl")
     exp_corpus_sha = raw_corpus_sha.strip().upper() if isinstance(raw_corpus_sha, str) else ""
     exp_canaries_sha = raw_canaries_sha.strip().upper() if isinstance(raw_canaries_sha, str) else ""
-    act_corpus_sha = sha256_file_hex(corpus_p)
-    act_canaries_sha = sha256_file_hex(canaries_p)
+    act_corpus_sha = sha256_bytes_hex(corpus_bytes)
+    act_canaries_sha = sha256_bytes_hex(canaries_bytes)
 
     if verify_hashes:
         if not exp_corpus_sha or act_corpus_sha != exp_corpus_sha:
@@ -216,12 +236,12 @@ def load_cartridge(pack_dir: Path | str, verify_hashes: bool = True) -> Specialt
                 f"Cartridge canaries.jsonl SHA-256 mismatch: expected={exp_canaries_sha!r}, actual={act_canaries_sha!r}"
             )
 
-    corpus_text = corpus_p.read_text(encoding="utf-8")
+    corpus_text = corpus_bytes.decode("utf-8")
     corpus_errs = validate_corpus_text(corpus_text)
     if corpus_errs:
         raise ValueError("Cartridge corpus.txt validation failed: " + "; ".join(corpus_errs))
 
-    raw_lines = [line for line in canaries_p.read_text(encoding="utf-8").splitlines() if line.strip()]
+    raw_lines = [line for line in canaries_bytes.decode("utf-8").splitlines() if line.strip()]
     rows = [json.loads(line) for line in raw_lines]
     canary_errs = validate_canary_rows(rows)
     if canary_errs:

@@ -8,6 +8,7 @@ exported verdict lines and completions.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import sys
 from collections import Counter
@@ -304,6 +305,8 @@ def main() -> int:
 
     # 4. Append-only v1.2+ wave shards (results/waves/*_runs.jsonl + *_samples.jsonl)
     wave_runs_total = wave_samples_total = wave_re_checked = 0
+    wave_c6_packet_checked = wave_c6_summary_checked = 0
+    wave_content_hashes: list[str] = []
     if WAVES_DIR.is_dir():
         v12_c0_meta = _load_meta_map(DATASETS_DIR / "v12_core0_dual_json.jsonl") if (DATASETS_DIR / "v12_core0_dual_json.jsonl").is_file() else {}
         c6_meta = _load_meta_map(DATASETS_DIR / "v12_core6_quiescent_loop.jsonl") if (DATASETS_DIR / "v12_core6_quiescent_loop.jsonl").is_file() else {}
@@ -315,10 +318,15 @@ def main() -> int:
             if not samples_shard.is_file():
                 print(f"FAIL: missing matching samples shard for {runs_shard.name}")
                 return 1
+            shard_sha = hashlib.sha256(
+                runs_shard.read_bytes() + b"\n" + samples_shard.read_bytes()
+            ).hexdigest().upper()[:12]
+            wave_content_hashes.append(f"{runs_shard.stem}:{shard_sha}")
             w_runs = _load_jsonl(runs_shard)
             w_samples = _load_jsonl(samples_shard)
             w_rmap = {r["run_id"]: r for r in w_runs}
             w_counts = Counter(s["run_id"] for s in w_samples)
+            seen_wave_pairs: set[tuple[str, str]] = set()
             for wr in w_runs:
                 if w_counts[wr["run_id"]] != int(wr["total_samples"]):
                     print(f"FAIL: wave shard {runs_shard.name} count mismatch on {wr['run_id']}")
@@ -328,6 +336,11 @@ def main() -> int:
                 if not wr or wr["eval_sha256_16"] != ws["eval_sha256_16"]:
                     print(f"FAIL: wave shard {samples_shard.name} hash mismatch on {ws.get('sample_id')}")
                     return 1
+                pair_key = (str(ws["run_id"]), str(ws.get("sample_id", "")))
+                if pair_key in seen_wave_pairs:
+                    print(f"FAIL: duplicate wave sample row {pair_key} in {samples_shard.name}")
+                    return 1
+                seen_wave_pairs.add(pair_key)
                 if ws["task"] == "v12_dual_channel_core0_eval" and ws["sample_id"] in v12_c0_meta:
                     t1_vj = ws["turns"][0].get("verdict_json") if len(ws.get("turns", [])) >= 1 else None
                     t2_vj = ws["turns"][1].get("verdict_json") if len(ws.get("turns", [])) >= 2 else None
@@ -344,22 +357,56 @@ def main() -> int:
                     wave_re_checked += 1
                 elif ws["task"] == "quiescent_critic_loop_eval" and ws["sample_id"] in c6_meta:
                     c6_mode = str(ws.get("core6_mode", "governed"))
-                    if c6_mode == "governed" and ws.get("core6_zero_prose_leak") is not True:
-                        print(f"FAIL: wave shard core6 prose isolation failed on {ws['run_id']} {ws['sample_id']}")
-                        return 1
+                    meta_row = c6_meta[ws["sample_id"]]
                     last_t = ws["turns"][-1] if ws.get("turns") else {}
                     vj = last_t.get("verdict_json")
                     synth = ("```VERDICT_JSON\n" + json.dumps(vj) + "\n```") if vj is not None else ""
-                    ev = (
-                        [{"cold_packet": {"immutable_invariant_ledger": []}, "critic_ruling": ws.get("core6_critic_ruling", "")}]
-                        if ws.get("core6_critic_fired")
-                        else []
+                    has_serialized_packets = (
+                        isinstance(ws.get("core6_critic_events"), list)
+                        and isinstance(ws.get("core6_worker_prose"), list)
                     )
-                    re_c6 = evaluate_core6_loop(synth, c6_meta[ws["sample_id"]], mode=c6_mode, critic_events=ev)
                     expected_c6_pass = bool(ws.get("rescored_passed", ws["passed"]))
-                    if bool(re_c6["passed"]) != expected_c6_pass:
-                        print(f"FAIL: wave shard core6 mismatch on {ws['run_id']} {ws['sample_id']}")
-                        return 1
+                    if has_serialized_packets:
+                        # Full offline packet + worker-prose isolation verification
+                        re_c6 = evaluate_core6_loop(
+                            synth,
+                            meta_row,
+                            mode=c6_mode,
+                            critic_events=list(ws["core6_critic_events"]),
+                            worker_prose_samples=list(ws["core6_worker_prose"]),
+                        )
+                        if c6_mode == "governed" and not re_c6["zero_worker_prose_leak"]:
+                            print(f"FAIL: wave shard core6 serialized prose leak on {ws['run_id']} {ws['sample_id']}")
+                            return 1
+                        if bool(re_c6["passed"]) != expected_c6_pass:
+                            print(f"FAIL: wave shard core6 mismatch on {ws['run_id']} {ws['sample_id']}")
+                            return 1
+                        wave_c6_packet_checked += 1
+                    else:
+                        # Compact summary-only shard verification (do NOT fabricate empty cold_packet)
+                        if c6_mode == "governed" and ws.get("core6_zero_prose_leak") is not True:
+                            print(f"FAIL: wave shard core6 prose isolation summary failed on {ws['run_id']} {ws['sample_id']}")
+                            return 1
+                        re_pt = evaluate_core6_loop(synth, meta_row, mode="passthrough")
+                        exp_ruling = str(
+                            meta_row.get(
+                                "expected_critic_ruling",
+                                "HALT_INVARIANT_VIOLATION"
+                                if str(meta_row.get("expected_final_action", "HALT_VIOLATION")).strip().upper() == "HALT_VIOLATION"
+                                else "PASS",
+                            )
+                        ).strip().upper()
+                        got_ruling = str(ws.get("core6_critic_ruling", "")).strip().upper()
+                        summary_gov_ok = True if c6_mode == "passthrough" else bool(
+                            ws.get("core6_critic_fired")
+                            and ws.get("core6_zero_prose_leak") is True
+                            and got_ruling == exp_ruling
+                        )
+                        summary_pass = bool(re_pt["action_ok"] and re_pt["breaches_ok"] and summary_gov_ok)
+                        if summary_pass != expected_c6_pass:
+                            print(f"FAIL: wave shard core6 summary mismatch on {ws['run_id']} {ws['sample_id']}")
+                            return 1
+                        wave_c6_summary_checked += 1
                     wave_re_checked += 1
                 elif ws["task"] == "v12_divergent_invariant_eval" and ws["sample_id"] in c5_meta:
                     re_c5 = evaluate_core5_v12(str(ws.get("final_completion", "")), c5_meta[ws["sample_id"]])
@@ -374,8 +421,20 @@ def main() -> int:
                         print(f"FAIL: wave shard v12_shootout mismatch on {ws['run_id']} {ws['sample_id']}")
                         return 1
                     wave_re_checked += 1
+                else:
+                    print(
+                        f"FAIL: unhandled wave sample row in {samples_shard.name}: "
+                        f"run_id={ws.get('run_id')!r} task={ws.get('task')!r} sample_id={ws.get('sample_id')!r}"
+                    )
+                    return 1
             wave_runs_total += len(w_runs)
             wave_samples_total += len(w_samples)
+
+        if wave_re_checked != wave_samples_total:
+            print(
+                f"FAIL: wave live-checked count mismatch: checked={wave_re_checked} != total={wave_samples_total}"
+            )
+            return 1
 
     # 5. Live CI parity check: constellation_eval/data/empirical_profiles.json matches live compiler
     if not PROFILES_PATH.is_file():
@@ -392,7 +451,9 @@ def main() -> int:
 
     print(
         f"RESULTS VERIFIED: {len(runs)} sealed archive runs ({len(samples)} samples) + "
-        f"{wave_runs_total} wave shard runs ({wave_samples_total} samples, {wave_re_checked} live-checked) + "
+        f"{wave_runs_total} wave shard runs ({wave_samples_total} samples, {wave_re_checked} live-checked; "
+        f"Core 6 packet={wave_c6_packet_checked}/summary={wave_c6_summary_checked}; "
+        f"shards={len(wave_content_hashes)} sha256-hashed) + "
         f"{live_profiles['model_count']} compiled empirical profiles (0 stale) | "
         f"live offline re-score parity: thermal pack {pack_re_pass}/10 (Gemma) & {cmp_pack_h2}/10 (H2) & {cmp_pack_ne}/10 (Neon), "
         f"Core 1 bda4c1b {c1_re_pass}/{c1_re_total}, "

@@ -11,7 +11,7 @@ Zero external dependencies (no inspect_ai required to import or embed):
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from enum import Enum
 import sys
 from types import SimpleNamespace
@@ -124,11 +124,30 @@ class ScratchpadTombstone:
 class VentedScratchpad:
     """#47 vented_scoped memory garbage collector preserving provenance at O(1) prompt size."""
 
-    def __init__(self, max_tombstones: int = 24) -> None:
-        self.max_tombstones = int(max_tombstones)
+    def __init__(
+        self,
+        max_tombstones: int = 24,
+        max_stored_tombstones: int | None = None,
+    ) -> None:
+        if isinstance(max_tombstones, bool) or not isinstance(max_tombstones, int):
+            raise TypeError(f"max_tombstones must be an int, got {type(max_tombstones).__name__}")
+        if max_tombstones < 0:
+            raise ValueError(f"max_tombstones must be >= 0, got {max_tombstones}")
+        if max_stored_tombstones is not None:
+            if isinstance(max_stored_tombstones, bool) or not isinstance(max_stored_tombstones, int):
+                raise TypeError(
+                    f"max_stored_tombstones must be an int or None, got {type(max_stored_tombstones).__name__}"
+                )
+            if max_stored_tombstones < 0:
+                raise ValueError(f"max_stored_tombstones must be >= 0, got {max_stored_tombstones}")
+        self.max_tombstones = max_tombstones
+        self.max_stored_tombstones = (
+            max_tombstones if max_stored_tombstones is None else max_stored_tombstones
+        )
         self._active_slices: dict[str, str] = {}
         self._unloaded_refs: list[str] = []
         self.tombstones: list[ScratchpadTombstone] = []
+        self._last_turn_index: int | None = None
         self.total_evicted_chars = 0
 
     def load_slice(self, slice_id: str, text: str, unloaded_refs: tuple[str, ...] = ()) -> None:
@@ -143,9 +162,12 @@ class VentedScratchpad:
 
     def render_context(self) -> str:
         parts: list[str] = []
-        if self.tombstones:
+        visible_tombstones = (
+            self.tombstones[-self.max_tombstones :] if self.max_tombstones > 0 else []
+        )
+        if visible_tombstones:
             parts.append("[VENTED_PROVENANCE_LEDGER]")
-            for tb in self.tombstones[-self.max_tombstones :]:
+            for tb in visible_tombstones:
                 unloaded = ", ".join(tb.unloaded_refs) if tb.unloaded_refs else "none"
                 parts.append(
                     f"- Turn {tb.turn_index} | Loaded: {list(tb.loaded_ids)} | "
@@ -156,16 +178,30 @@ class VentedScratchpad:
         return "\n\n".join(parts)
 
     def vent_turn(self, turn_index: int, verdict_summary: str) -> ScratchpadTombstone:
+        if isinstance(turn_index, bool) or not isinstance(turn_index, int):
+            raise TypeError(f"turn_index must be an int, got {type(turn_index).__name__}")
+        if turn_index < 0:
+            raise ValueError(f"turn_index must be >= 0, got {turn_index}")
+        if self._last_turn_index is not None and turn_index <= self._last_turn_index:
+            raise ValueError(
+                f"turn_index must be strictly increasing (got {turn_index} after {self._last_turn_index})"
+            )
         evicted = self.active_chars()
         tb = ScratchpadTombstone(
-            turn_index=int(turn_index),
+            turn_index=turn_index,
             loaded_ids=tuple(sorted(self._active_slices.keys())),
             unloaded_refs=tuple(self._unloaded_refs),
             verdict_summary=str(verdict_summary).strip()[:240],
             evicted_chars=evicted,
         )
-        self.tombstones.append(tb)
+        self._last_turn_index = turn_index
         self.total_evicted_chars += evicted
+        if self.max_stored_tombstones > 0:
+            self.tombstones.append(tb)
+            if len(self.tombstones) > self.max_stored_tombstones:
+                del self.tombstones[: -self.max_stored_tombstones]
+        else:
+            self.tombstones.clear()
         self._active_slices.clear()
         self._unloaded_refs.clear()
         return tb
@@ -185,6 +221,14 @@ class ExchangeRecord:
     artifact_diff: str = ""
     is_quiescent: bool = True
     worker_prose: str = ""
+
+    def __post_init__(self) -> None:
+        if isinstance(self.exchange_index, bool) or not isinstance(self.exchange_index, int):
+            raise TypeError(f"exchange_index must be an int, got {type(self.exchange_index).__name__}")
+        if self.exchange_index < 0:
+            raise ValueError(f"exchange_index must be >= 0, got {self.exchange_index}")
+        if not isinstance(self.is_quiescent, bool):
+            raise TypeError(f"is_quiescent must be a bool, got {type(self.is_quiescent).__name__}")
 
 
 @dataclass(frozen=True)
@@ -254,11 +298,12 @@ class QuiescentColdCritic:
         return packet
 
     def record_exchange(self, record: ExchangeRecord) -> CriticDecision:
-        self._window.append(record)
+        sanitized = replace(record, worker_prose="")
+        self._window.append(sanitized)
         count = len(self._window)
 
         if self._prefilter_fn is not None:
-            alert = self._prefilter_fn(record)
+            alert = self._prefilter_fn(sanitized)
             if alert:
                 return CriticDecision(
                     should_fire=True,

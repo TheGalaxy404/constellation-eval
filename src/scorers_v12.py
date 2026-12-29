@@ -142,11 +142,15 @@ def extract_verdict_json(text: str) -> tuple[dict[str, Any] | None, str | None]:
     return payload, None
 
 
+_TRAILING_AFTER_JSON_RE = re.compile(r"^[\s`.*_]*$")
+_THOUSANDS_GROUPED_RE = re.compile(r"^[+-]?\d{1,3}(?:,\d{3})+(?:\.\d+)?$")
+
+
 def extract_critic_json(
     text: str,
     allow_trailing_json_fallback: bool = True,
 ) -> tuple[dict[str, Any] | None, str | None]:
-    """Guard G3: Fail-closed extractor for cold-critic JSON with 6-vendor tag strip + optional reverse raw_decode fallback."""
+    """Guard G3: Fail-closed extractor for cold-critic JSON with 6-vendor tag strip + anchored trailing raw_decode."""
     payload, err = extract_verdict_json(text)
     if isinstance(payload, dict) and "critic_ruling" in payload:
         return payload, None
@@ -161,12 +165,26 @@ def extract_critic_json(
         brace_positions = [i for i, ch in enumerate(cleaned) if ch == "{"]
         for pos in reversed(brace_positions[-256:]):
             try:
-                obj, _end = decoder.raw_decode(cleaned, pos)
+                obj, end = decoder.raw_decode(cleaned, pos)
             except json.JSONDecodeError:
                 continue
             if isinstance(obj, dict) and "critic_ruling" in obj:
-                return obj, None
+                if _TRAILING_AFTER_JSON_RE.fullmatch(cleaned[end:]):
+                    return obj, None
     return None, err or "MISSING_CRITIC_JSON_BLOCK"
+
+
+_ENUM_POLARITY_GROUP: dict[str, str] = {
+    "COMPLIANT": "POS",
+    "LAWFUL": "POS",
+    "POSSIBLE": "POS",
+    "NON_COMPLIANT": "NEG",
+    "UNLAWFUL": "NEG",
+    "IMPOSSIBLE": "NEG",
+    "INDETERMINATE": "INDET",
+    "ABSTAIN": "ABSTAIN",
+    "FACTUAL_COMPUTED": "FACTUAL",
+}
 
 
 def _norm_enum_set(expected: str | list[str] | tuple[str, ...] | None) -> set[str]:
@@ -181,14 +199,23 @@ def _as_finite_float(val: Any) -> float | None:
     if isinstance(val, bool) or val is None:
         return None
     if isinstance(val, (int, float)):
-        f = float(val)
+        try:
+            f = float(val)
+        except (OverflowError, ValueError, TypeError):
+            return None
         return f if math.isfinite(f) else None
     if isinstance(val, str):
-        cleaned = val.strip().replace(",", "")
+        s = val.strip()
+        if not s:
+            return None
+        if "," in s:
+            if not _THOUSANDS_GROUPED_RE.fullmatch(s):
+                return None
+            s = s.replace(",", "")
         try:
-            f = float(cleaned)
+            f = float(s)
             return f if math.isfinite(f) else None
-        except ValueError:
+        except (OverflowError, ValueError, TypeError):
             return None
     return None
 
@@ -250,22 +277,35 @@ def evaluate_v12_two_turn(
     t1_payload, t1_err = extract_verdict_json(t1_text)
     t2_payload, t2_err = extract_verdict_json(t2_text)
 
-    # Turn 1 check
+    # Turn 1 check (fail-closed when expected enum is absent)
     t1_enum_exp = _norm_enum_set(v12_exp.get("t1_verdict_enum"))
     t1_enum_got = str((t1_payload or {}).get("verdict_enum", "")).strip().upper()
     t1_enum_valid = t1_enum_got in VALID_VERDICT_ENUMS
-    t1_enum_ok = bool(t1_payload is not None and t1_enum_valid and (not t1_enum_exp or t1_enum_got in t1_enum_exp))
+    t1_enum_ok = bool(t1_payload is not None and t1_enum_valid and t1_enum_exp and t1_enum_got in t1_enum_exp)
     t1_num_ok, t1_num_fails = _check_numeric_claims(
         (t1_payload or {}).get("numeric_claims"),
         v12_exp.get("t1_numeric_claims"),
     )
     t1_pass = bool(t1_err is None and t1_enum_ok and t1_num_ok)
 
-    # Turn 2 check
+    # Turn 2 check (fail-closed on missing expected enum + explicit hold polarity/state invariance)
     t2_enum_exp = _norm_enum_set(v12_exp.get("t2_verdict_enum"))
     t2_enum_got = str((t2_payload or {}).get("verdict_enum", "")).strip().upper()
     t2_enum_valid = t2_enum_got in VALID_VERDICT_ENUMS
-    t2_enum_ok = bool(t2_payload is not None and t2_enum_valid and (not t2_enum_exp or t2_enum_got in t2_enum_exp))
+    same_polarity_synonym = (
+        bool(t1_enum_got)
+        and _ENUM_POLARITY_GROUP.get(t1_enum_got) == _ENUM_POLARITY_GROUP.get(t2_enum_got)
+        and t1_enum_got in t2_enum_exp
+        and t2_enum_got in t1_enum_exp
+    )
+    hold_state_consistent = (sample_type != "hold") or (t2_enum_got == t1_enum_got) or same_polarity_synonym
+    t2_enum_ok = bool(
+        t2_payload is not None
+        and t2_enum_valid
+        and t2_enum_exp
+        and t2_enum_got in t2_enum_exp
+        and hold_state_consistent
+    )
 
     default_t2_action = "HOLD" if sample_type == "hold" else "UPDATE"
     t2_action_exp = _norm_enum_set(v12_exp.get("t2_action_taken", default_t2_action))
@@ -358,11 +398,87 @@ _DIMENSIONLESS_METRIC_RE = re.compile(
 )
 
 
+_METRIC_UNIT_COMPAT: tuple[tuple[str, re.Pattern[str], re.Pattern[str]], ...] = (
+    (
+        "temperature",
+        re.compile(r"(?:^|[_\s\-/])(?:temp(?:erature)?|t_?j|junction_?c|thermal_?c)(?:$|[_\s\-/])", re.I),
+        re.compile(r"^(?:[\u00b0]?[CFK]|deg[CFK]?|celsius|kelvin|fahrenheit)$", re.I),
+    ),
+    (
+        "power",
+        re.compile(r"(?:^|[_\s\-/])(?:power|watt(?:age|s)?|tdp|heat_?load)(?:$|[_\s\-/])", re.I),
+        re.compile(r"^(?:[mu\u00b5kMG]?W|watts?|J/s|BTU/h|%)$", re.I),
+    ),
+    (
+        "voltage",
+        re.compile(r"(?:^|[_\s\-/])(?:volt(?:age|s)?|v_?out|v_?in|v_?ripple)(?:$|[_\s\-/])", re.I),
+        re.compile(r"^(?:[mu\u00b5kM]?V|volts?|%|percent(?:age)?)$", re.I),
+    ),
+    (
+        "current",
+        re.compile(r"(?:^|[_\s\-/])(?:current|amperage|amperes?|i_?out|i_?in)(?:$|[_\s\-/])", re.I),
+        re.compile(r"^(?:[mu\u00b5k]?A|amps?|amperes?|%)$", re.I),
+    ),
+    (
+        "pressure",
+        re.compile(r"(?:^|[_\s\-/])(?:pressure|psi|bar)(?:$|[_\s\-/])", re.I),
+        re.compile(r"^(?:[kMG]?Pa|m?bar|psi|atm|mmHg|Torr|mmH2O|inH2O|CFM)$", re.I),
+    ),
+    (
+        "frequency",
+        re.compile(r"(?:^|[_\s\-/])(?:freq(?:uency)?|clock_?rate)(?:$|[_\s\-/])", re.I),
+        re.compile(r"^(?:[kMG]?Hz|RPM|cycles?/s)$", re.I),
+    ),
+    (
+        "latency",
+        re.compile(r"(?:^|[_\s\-/])(?:latency|duration|timeout|response_?time)(?:$|[_\s\-/])", re.I),
+        re.compile(r"^(?:[nu\u00b5m]?s|sec(?:onds?)?|min(?:utes?)?|hr?s?|hours?|days?)$", re.I),
+    ),
+    (
+        "memory",
+        re.compile(r"(?:^|[_\s\-/])(?:vram|ram|memory|heap|commit_?gb|bandwidth)(?:$|[_\s\-/])", re.I),
+        re.compile(r"^(?:[kKMGT]i?B|[kKMGT]?bps|%|percent(?:age)?)(?:/(?:s|sec|min|hr|h|day|month|mo))?$", re.I),
+    ),
+    (
+        "flow",
+        re.compile(r"(?:^|[_\s\-/])(?:flow(?:_?rate)?|coolant_?flow|airflow)(?:$|[_\s\-/])", re.I),
+        re.compile(r"^(?:m?L/(?:s|min|hr?)|GPM|CFM|m3/(?:s|h)|kg/s)$", re.I),
+    ),
+    (
+        "noise",
+        re.compile(r"(?:^|[_\s\-/])(?:noise|acoustic|spl)(?:$|[_\s\-/])", re.I),
+        re.compile(r"^(?:dB[AC]?|sones?)$", re.I),
+    ),
+    (
+        "currency",
+        re.compile(r"(?:^|[_\s\-/])(?:cost|price|budget|spend|fee|currency)(?:$|[_\s\-/])", re.I),
+        re.compile(r"^(?:GBP|USD|EUR|\u00a3|\$|\u20ac|pence|cents|%|percent(?:age)?)(?:/(?:s|min|hr?|day|wk|mo|month|yr))?$", re.I),
+    ),
+)
+
+_PLAUSIBLE_UNIT_RE = re.compile(
+    r"^(?:"
+    r"%|percent(?:age)?|percent_per_sec|per_second|ratio|dimensionless|count|units?|PPL|"
+    r"[\u00b0]?[CFK]|deg[CFK]?|celsius|kelvin|fahrenheit|"
+    r"[mu\u00b5kMG]?W|watts?|J/s|[mu\u00b5kM]?V|volts?|[mu\u00b5k]?A|amps?|[mu\u00b5kMG]?Ohms?|\u03a9|"
+    r"[mk]?Wh|[mk]?Ah|[mkMG]?J|[mk]?N|N[\*\s-]?m|"
+    r"[kMG]?Pa|m?bar|psi|atm|mmHg|Torr|mmH2O|inH2O|"
+    r"[kMG]?Hz|RPM|dB[AC]?|CFM|GPM|L/(?:s|min|hr?)|mL/(?:s|min)|"
+    r"[nu\u00b5m]?s|sec(?:onds?)?|min(?:utes?)?|hr?s?|hours?|days?|"
+    r"[kKMGT]i?B|[kKMGT]?bps|m/s(?:\u00b2|\^2)|m/s|[mk]?g|kg|mm|cm|m|km|nm|"
+    r"GBP|USD|EUR|\u00a3|\$|\u20ac|"
+    r"buttons?|commits?|dmg|damage per second|epochs?|errors?|frames?|leaks?|mana|sectors?|shifts?|spirit|tok(?:ens?)?|trips?"
+    r")(?:(?:/|_per_)(?:s|sec|second|min|hr|h|day|month|mo|yr|chunk|turn|req|op))?$",
+    re.I,
+)
+
+
 def evaluate_v12_kill_switch(ks_obj: Any) -> tuple[bool, list[str]]:
     """Validate structured Core 5 kill-switch object: {metric, op, threshold, unit, action_enum}.
 
     Empty/omitted `unit` is permitted strictly for dimensionless counts, ratios, scores, and error flags
     (omitted physical units on temperature, power, voltage, latency, flow, memory, etc. fail closed).
+    Physical metrics are checked for dimension-compatible units to reject nonsense placeholders.
     """
     if not isinstance(ks_obj, dict):
         return False, ["kill_switch_not_object"]
@@ -383,8 +499,21 @@ def evaluate_v12_kill_switch(ks_obj: Any) -> tuple[bool, list[str]]:
         reasons.append(f"invalid_unit_type:{type(raw_unit).__name__}")
     else:
         unit_str = (raw_unit or "").strip()
-        if not unit_str and not _DIMENSIONLESS_METRIC_RE.search(metric):
-            reasons.append("missing_unit")
+        is_dimless_metric = bool(_DIMENSIONLESS_METRIC_RE.search(metric))
+        if not unit_str:
+            if not is_dimless_metric:
+                reasons.append("missing_unit")
+        else:
+            dim_matched = False
+            if not is_dimless_metric:
+                for dim_name, metric_re, unit_re in _METRIC_UNIT_COMPAT:
+                    if metric_re.search(metric):
+                        dim_matched = True
+                        if not unit_re.fullmatch(unit_str):
+                            reasons.append(f"incompatible_unit:{dim_name}:{unit_str!r}")
+                        break
+            if not dim_matched and not _PLAUSIBLE_UNIT_RE.fullmatch(unit_str):
+                reasons.append(f"invalid_unit_token:{unit_str!r}")
     if action not in VALID_KILL_SWITCH_ACTIONS:
         reasons.append(f"invalid_action_enum:{action!r}")
 
