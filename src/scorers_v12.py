@@ -146,18 +146,55 @@ _TRAILING_AFTER_JSON_RE = re.compile(r"^[\s`.*_]*$")
 _THOUSANDS_GROUPED_RE = re.compile(r"^[+-]?\d{1,3}(?:,\d{3})+(?:\.\d+)?$")
 
 
+def _collect_critic_ruling_objects(cleaned: str) -> list[dict[str, Any]]:
+    """Collect all valid JSON objects carrying a 'critic_ruling' key across fenced and unfenced text."""
+    found: list[dict[str, Any]] = []
+    if '"critic_ruling"' not in cleaned:
+        return found
+    decoder = json.JSONDecoder()
+    idx = 0
+    n = len(cleaned)
+    while idx < n:
+        brace = cleaned.find("{", idx)
+        if brace == -1:
+            break
+        try:
+            obj, end = decoder.raw_decode(cleaned, brace)
+        except json.JSONDecodeError:
+            idx = brace + 1
+            continue
+        if isinstance(obj, dict) and "critic_ruling" in obj:
+            found.append(obj)
+            idx = end
+        else:
+            idx = brace + 1
+    return found
+
+
 def extract_critic_json(
     text: str,
     allow_trailing_json_fallback: bool = True,
 ) -> tuple[dict[str, Any] | None, str | None]:
-    """Guard G3: Fail-closed extractor for cold-critic JSON with 6-vendor tag strip + anchored trailing raw_decode."""
+    """Guard G3: Fail-closed extractor for cold-critic JSON with 6-vendor tag strip, conflict check, and anchored fallback."""
+    cleaned = strip_thinking_blocks(text)
+    if not cleaned:
+        return None, "EMPTY_COMPLETION"
+
+    # Fail closed if multiple distinct critic_ruling values appear anywhere in the stripped output
+    # (guards both multiple fenced blocks and mixed fenced/unfenced conflicting rulings).
+    all_objs = _collect_critic_ruling_objects(cleaned)
+    distinct_rulings = {
+        str(o.get("critic_ruling", "")).strip().upper()
+        for o in all_objs
+        if str(o.get("critic_ruling", "")).strip()
+    }
+    if len(distinct_rulings) > 1:
+        return None, f"AMBIGUOUS_CONFLICTING_CRITIC_RULINGS:{','.join(sorted(distinct_rulings))}"
+
     payload, err = extract_verdict_json(text)
     if isinstance(payload, dict) and "critic_ruling" in payload:
         return payload, None
 
-    cleaned = strip_thinking_blocks(text)
-    if not cleaned:
-        return None, "EMPTY_COMPLETION"
     if not allow_trailing_json_fallback:
         return None, err or "MISSING_CRITIC_JSON_BLOCK"
     if '"critic_ruling"' in cleaned:
@@ -387,27 +424,57 @@ def evaluate_v12_two_turn(
 # ---------------------------------------------------------------------------
 
 
-_DIMENSIONLESS_METRIC_RE = re.compile(
+# True terminal dimensionless noun heads (e.g. temperature_sensor_error, power_factor,
+# vrm_efficiency, write_amplification) remain dimensionless even when preceded by a physical noun.
+_TERMINAL_DIMLESS_HEAD_RE = re.compile(
     r"(?:^|[_\s\-/])("
-    r"ratio|frac(?:tion)?|factor|index|score|rank|tier|level|count|num|qty|quantity|"
+    r"ratio|frac(?:tion)?|factor|score|rank|tier|count|num|qty|quantity|"
     r"spirit|buttons?|round[_\s\-]?trips?|trips?|retr(?:y|ies)|hops?|steps?|turns?|cycles?|"
-    r"errors?|failures?|faults?|drops?|breaches?|warnings?|alerts?|flags?|status|code|"
+    r"errors?|failures?|faults?|drops?|breaches?|warnings?|alerts?|flags?|code|"
     r"slots?|nodes?|pods?|workers?|shifts?|staff|items?|sectors?|blocks?|pages?|files?|"
     r"packets?|frames?|requests?|queries?|sessions?|connections?|threads?|tokens?|"
     r"duty|ph|probability|confidence|overlap|entropy|multiplier|pct|percent(?:age)?|"
     r"efficiency|utilization|amplification|waf|c_?rate"
-    r")(?:$|[_\s\-/])",
+    r")$",
     re.I,
 )
 
-# Compound derivative/normalized physical metrics (e.g. battery_specific_energy Wh/kg,
-# power_density W/kg, heat_flux_power W/mm^2, temp_slew_rate C/s, thermal_resistance K/W)
-# bypass single-dimension _METRIC_UNIT_COMPAT and validate against _PLAUSIBLE_UNIT_RE.
-# Intentionally omits bare "energy"/"capacity" so "battery_energy: W" still fails closed.
-_COMPOUND_METRIC_MODIFIER_RE = re.compile(
-    r"(?:^|[_\s\-/])(?:rate|slew|gradient|slope|flux|density|specific|per|resistance|conductance|impedance)(?:$|[_\s\-/])",
+# Ambiguous generic words (index, level, status, state) are treated as dimensionless ONLY when
+# no physical dimension matches the metric (so voltage_level/vram_level/temperature_index fail closed).
+_FALLBACK_DIMLESS_RE = re.compile(r"(?:^|[_\s\-/])(?:index|level|status|state)(?:$|[_\s\-/])", re.I)
+
+# Dividing by a discrete count preserves the numerator's physical dimension (e.g. battery_energy_per_cell -> energy).
+_COUNT_DENOM_RE = re.compile(
+    r"(?:_|/| )per[_\s\-]?(?:cell|pack|node|core|unit|rack|channel|device|module|chip|bay|bank|gpu|cpu)\b",
     re.I,
 )
+
+# Colloquial wrappers attached to a physical head noun (e.g. voltage_level, junction_temp_status).
+_COLLOQUIAL_SUFFIX_RE = re.compile(
+    r"[_\s\-](?:level|limit|threshold|reading|value|index|status|state|cap|ceiling|floor|target|budget|delta|margin)$",
+    re.I,
+)
+
+# Continuous physical derivative/flux/density/specific modifiers requiring a ratio unit ('/' or '_per_')
+# whose numerator matches the metric's base dimension (when a physical dimension is present).
+_COMPOUND_METRIC_MODIFIER_RE = re.compile(
+    r"(?:^|[_\s\-/])(?:rate|slew|gradient|slope|flux|density|specific|"
+    r"per[_\s\-]?(?:s|sec|second|min|minute|h|hr|hour|wk|week|day|kg|g|m2|m3|mm2|cm2|w|k|c))(?:$|[_\s\-/])",
+    re.I,
+)
+
+_RESISTANCE_IMPEDANCE_RE = re.compile(r"(?:^|[_\s\-/])(?:resistance|impedance)(?:$|[_\s\-/])", re.I)
+_RESISTANCE_UNIT_RE = re.compile(
+    r"^(?:[mu\u00b5kMG]?Ohms?|\u03a9|[\u00b0]?[CK]/[mu\u00b5kMG]?W|[mu\u00b5kM]?V/[mu\u00b5k]?A)$",
+    re.I,
+)
+_CONDUCTANCE_RE = re.compile(r"(?:^|[_\s\-/])(?:conductance)(?:$|[_\s\-/])", re.I)
+_CONDUCTANCE_UNIT_RE = re.compile(
+    r"^(?:[mu\u00b5kMG]?S|[mu\u00b5kMG]?W/[\u00b0]?[CK]|[mu\u00b5k]?A/[mu\u00b5kM]?V)$",
+    re.I,
+)
+_RATIO_SPLIT_RE = re.compile(r"(?:/|_per_)", re.I)
+_INTRINSIC_RATE_DIMS = frozenset({"flow", "frequency"})
 
 
 _METRIC_UNIT_COMPAT: tuple[tuple[str, re.Pattern[str], re.Pattern[str]], ...] = (
@@ -523,22 +590,58 @@ def evaluate_v12_kill_switch(ks_obj: Any) -> tuple[bool, list[str]]:
         reasons.append(f"invalid_unit_type:{type(raw_unit).__name__}")
     else:
         unit_str = (raw_unit or "").strip()
-        is_dimless_metric = bool(_DIMENSIONLESS_METRIC_RE.search(metric))
+        is_dimless_head = bool(_TERMINAL_DIMLESS_HEAD_RE.search(metric))
+        has_count_denom = bool(_COUNT_DENOM_RE.search(metric))
+        metric_base = _COLLOQUIAL_SUFFIX_RE.sub("", _COUNT_DENOM_RE.sub("", metric)).strip("_- /")
+
+        matched_dim: tuple[str, re.Pattern[str]] | None = None
+        for dim_name, metric_re, unit_re in _METRIC_UNIT_COMPAT:
+            if metric_re.search(metric_base) or metric_re.search(metric):
+                matched_dim = (dim_name, unit_re)
+                break
+
+        is_fallback_dimless = bool(matched_dim is None and _FALLBACK_DIMLESS_RE.search(metric))
+        is_dimless_metric = is_dimless_head or is_fallback_dimless
+
         if not unit_str:
             if not is_dimless_metric:
                 reasons.append("missing_unit")
-        else:
-            dim_matched = False
-            is_compound_metric = bool(_COMPOUND_METRIC_MODIFIER_RE.search(metric))
-            if not is_dimless_metric and not is_compound_metric:
-                for dim_name, metric_re, unit_re in _METRIC_UNIT_COMPAT:
-                    if metric_re.search(metric):
-                        dim_matched = True
-                        if not unit_re.fullmatch(unit_str):
-                            reasons.append(f"incompatible_unit:{dim_name}:{unit_str!r}")
-                        break
-            if not dim_matched and not _PLAUSIBLE_UNIT_RE.fullmatch(unit_str):
+        elif not is_dimless_head:
+            if _RESISTANCE_IMPEDANCE_RE.search(metric_base):
+                if not _RESISTANCE_UNIT_RE.fullmatch(unit_str):
+                    reasons.append(f"incompatible_unit:resistance:{unit_str!r}")
+            elif _CONDUCTANCE_RE.search(metric_base):
+                if not _CONDUCTANCE_UNIT_RE.fullmatch(unit_str):
+                    reasons.append(f"incompatible_unit:conductance:{unit_str!r}")
+            elif matched_dim is not None and _COMPOUND_METRIC_MODIFIER_RE.search(metric_base):
+                dim_name, unit_re = matched_dim
+                is_intrinsic_rate = (
+                    dim_name in _INTRINSIC_RATE_DIMS
+                    or (dim_name == "memory" and bool(re.search(r"bps$", unit_str, re.I)))
+                )
+                if is_intrinsic_rate and unit_re.fullmatch(unit_str):
+                    pass
+                elif not _RATIO_SPLIT_RE.search(unit_str):
+                    reasons.append(f"incompatible_unit:compound_{dim_name}:{unit_str!r}")
+                elif not _PLAUSIBLE_UNIT_RE.fullmatch(unit_str):
+                    reasons.append(f"invalid_unit_token:{unit_str!r}")
+                else:
+                    numerator = _RATIO_SPLIT_RE.split(unit_str, maxsplit=1)[0].strip()
+                    flow_num_ok = dim_name == "flow" and bool(re.fullmatch(r"m?L|m3|kg", numerator, re.I))
+                    if not (unit_re.fullmatch(numerator) or flow_num_ok):
+                        reasons.append(f"incompatible_unit:{dim_name}_numerator:{unit_str!r}")
+            elif matched_dim is not None:
+                dim_name, unit_re = matched_dim
+                if has_count_denom and _RATIO_SPLIT_RE.search(unit_str):
+                    numerator = _RATIO_SPLIT_RE.split(unit_str, maxsplit=1)[0].strip()
+                    if not (unit_re.fullmatch(numerator) and _PLAUSIBLE_UNIT_RE.fullmatch(unit_str)):
+                        reasons.append(f"incompatible_unit:{dim_name}:{unit_str!r}")
+                elif not unit_re.fullmatch(unit_str):
+                    reasons.append(f"incompatible_unit:{dim_name}:{unit_str!r}")
+            elif not _PLAUSIBLE_UNIT_RE.fullmatch(unit_str):
                 reasons.append(f"invalid_unit_token:{unit_str!r}")
+        elif not _PLAUSIBLE_UNIT_RE.fullmatch(unit_str):
+            reasons.append(f"invalid_unit_token:{unit_str!r}")
     if action not in VALID_KILL_SWITCH_ACTIONS:
         reasons.append(f"invalid_action_enum:{action!r}")
 

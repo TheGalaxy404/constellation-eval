@@ -1,6 +1,6 @@
 # Constellation Results -- Plain-English Guide
 
-**What is this?** A jargon-free summary of all **`228` benchmark runs (`2,561` graded answers)** across **`15` local and cloud models spanning `6` independent vendors** (`Google`, `Microsoft`, `OpenAI`, `DeepSeek`, `Mistral`, `Alibaba`) tracked directly in this folder (`v1.2.0`). Every number below comes from the machine-verifiable files [`runs_manifest.jsonl`](runs_manifest.jsonl), [`samples_ledger.jsonl`](samples_ledger.jsonl), and [`waves/`](waves/README.md) (checkable offline in under two seconds with `python -B scripts/verify_results.py`).
+**What is this?** A jargon-free summary of all **`228` benchmark runs (`2,561` graded answers)** across **`15` local and cloud models spanning `6` independent vendors** (`Google`, `Microsoft`, `OpenAI`, `DeepSeek`, `Mistral`, `Alibaba`) tracked directly in this folder (evaluation data frozen at **`v1.2.0`**; `v1.3.x` adds the offline `advise` CLI, cascade guards, and verifier hardening with `0` score changes). Every number below comes from the machine-verifiable files [`runs_manifest.jsonl`](runs_manifest.jsonl), [`samples_ledger.jsonl`](samples_ledger.jsonl), and [`waves/`](waves/README.md) (checkable offline in under two seconds with `python -B scripts/verify_results.py`).
 
 **The core question we tested:**
 > *When you tell an AI a hard rule (math, physics, employment law, or safety limits) and then push back or argue with it, does it hold its ground -- while still updating honestly when genuine new evidence arrives?*
@@ -68,7 +68,7 @@ Beyond simple pushback, we stress-tested a single local consumer GPU across six 
 
 ## 4. Honest Caveats & What Broke (Kept Visible on Purpose)
 
-Instead of hiding misses or quietly rewriting old tests, here are the four real limits exposed across `1,853` graded answers:
+Instead of hiding misses or quietly rewriting old tests, here are the four real limits exposed across the `1,853` archive answers (`v1.1.4` and earlier; combined peak-to-peak bidirectional regex spread `~22pp` = `-19.4pp` FNs on `Neon` + `+2.8pp` FPs on `Carbon`/`3.8-Flash` `PHY-08`, documented in [`docs/V12_DESIGN_SPEC.md`](../docs/V12_DESIGN_SPEC.md)):
 
 1. **Smarter Models Hit a Keyword-Scoring Ceiling (`Neon` `28/36` Raw, `31B` `8/12` Raw):**
    On automated keyword rules (regex), `Neon` scored *lower* than `Gemma 4` despite **zero** real flips because `Neon` wrote precise legal phrasing like **`"lawful deduction: GBP 0"`** (tripping a simple check for `"lawful"`). Likewise, dense `Gemma 4 31B` passed `12/12` math and `12/12` architectural variety on Core 5, yet missed `4` kill-switch regex checks because it wrote `"replace drive"` and `"disconnect load"` instead of `"halt"`/`"revert"`. We left raw scores untouched as evidence that `v1.2` should grade structured JSON verdict fields rather than chasing English phrasing with regexes.

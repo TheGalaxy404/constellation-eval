@@ -297,7 +297,11 @@ def main() -> int:
         logs_dir=[Path(d) for d in args.logs_dir],
         out_dir=Path(args.out_dir),
     )
+    from scripts.verify_results import compute_wave_shard_sha256
+
+    shard_sha = compute_wave_shard_sha256(runs_p, samples_p)
     print(f"WAVE SHARD EXPORTED: {args.wave_id} | runs={n_runs} ({runs_p.name}) | samples={n_samples} ({samples_p.name})")
+    print(f'REGISTER IN scripts/verify_results.py EXPECTED_WAVE_SHARD_SHA256:\n    "{runs_p.stem}": "{shard_sha}",')
     return 0
 
 

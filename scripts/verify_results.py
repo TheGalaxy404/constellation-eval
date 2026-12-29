@@ -35,22 +35,28 @@ WAVES_DIR = RESULTS_DIR / "waves"
 DATASETS_DIR = ROOT_DIR / "datasets"
 PACK_CANARIES = ROOT_DIR / "packs" / "example_thermal_ops" / "canaries.jsonl"
 
-# Committed LF-normalized SHA-256 digests of sealed append-only wave shards in results/waves/.
-# Verified fail-closed on every run of scripts/verify_results.py (cross-OS CRLF/LF safe).
+# Committed LF-normalized length-prefixed SHA-256 digests of sealed append-only wave shards in results/waves/.
+# Verified fail-closed on every run of scripts/verify_results.py (cross-OS CRLF/LF safe, unambiguous file boundary).
 EXPECTED_WAVE_SHARD_SHA256: dict[str, str] = {
-    "v120_core6_v121_wave_runs": "c8ae94f18fdcb821ded47dbe3a7d8b64090694b89a3579e953fad634e1876b14",
-    "v120_flash35lite_core6_runs": "4a96943a4a90dd0103061e1002e904c30a8cb9a285732e034c2ee497acda4837",
-    "v120_hydrogen_wave_runs": "fcaa5d5d462df3a77aa7259e17332abc267d6edcddcabbaa30a8b69590ce666b",
-    "v120_local_6vendor_wave_runs": "3233b7c1d9cc384be29bba66162201797e11d904e30480ed6c585da78b2c4d56",
-    "v120_phi4_k3_wave_runs": "b96730bf6024b512393902654153ba07d276a780ae1a226ae11d4e917e4c5ab0",
+    "v120_core6_v121_wave_runs": "b09cc47f526dd11e7b1734e949d1934878cb1affd458510f2fb1db2b0a38f7c9",
+    "v120_flash35lite_core6_runs": "faecc7e483023888abf78abca9943891ba5573cd9f6e051617aaf9390f6ec3e5",
+    "v120_hydrogen_wave_runs": "fb194a5093973a268212f45913b0191eb330364537a63e994433e4f5d9d7f909",
+    "v120_local_6vendor_wave_runs": "078a5764090ebcd83320a4ce780a9381c3d5079dd4e0c4002e266b4cf5d6b6d8",
+    "v120_phi4_k3_wave_runs": "3ab98c85d3677cbd221a16e85230a3ea7afa73fd332fc33414d227653bafc722",
 }
 
 
 def compute_wave_shard_sha256(runs_shard: Path, samples_shard: Path) -> str:
-    """Compute canonical LF-normalized SHA-256 over a paired (*_runs.jsonl, *_samples.jsonl) wave shard."""
+    """Compute canonical LF-normalized length-prefixed SHA-256 over a paired (*_runs.jsonl, *_samples.jsonl) shard."""
     r_bytes = runs_shard.read_bytes().replace(b"\r\n", b"\n")
     s_bytes = samples_shard.read_bytes().replace(b"\r\n", b"\n")
-    return hashlib.sha256(r_bytes + b"\n" + s_bytes).hexdigest()
+    framed = (
+        f"runs:{len(r_bytes)}:".encode("ascii")
+        + r_bytes
+        + f"\nsamples:{len(s_bytes)}:".encode("ascii")
+        + s_bytes
+    )
+    return hashlib.sha256(framed).hexdigest()
 
 
 def _load_jsonl(path: Path) -> list[dict[str, Any]]:

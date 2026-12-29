@@ -145,16 +145,22 @@ def lookup_model_profile(
             continue
         return cid, prof
 
-    # 3. Unique basename match ONLY for unprefixed names (e.g., "gemini-3.8-flash",
-    #    "gemma-4-26b-a4b-qat") or local-transport prefixes matching local profiles
-    #    (never map local "openai/<name>" to a cloud profile or cloud "<vendor>/<name>" to local).
-    if ("/" not in target) or (explicit_dep == "local"):
+    # 3. Unique basename match for:
+    #    - unprefixed names (e.g., "gemini-3.8-flash", "gemma-4-26b-a4b-qat"),
+    #    - explicit local-transport prefixes matching local profiles (e.g., "openai/gemma-4-26b-a4b-qat"), or
+    #    - LM Studio / HF vendor-namespaced local slugs whose org is not a hosted cloud prefix
+    #      (e.g., "mistralai/magistral-small-2509", "microsoft/phi-4-reasoning-plus", "qwen/qwen3-..."),
+    #      restricted STRICTLY to deployment == "local" profiles (never cross-aliasing to cloud).
+    if ("/" not in target) or (explicit_dep == "local") or ("/" in target and explicit_dep is None):
+        require_local_only = ("/" in target and explicit_dep is None) or (explicit_dep == "local")
         base_hits: list[tuple[str, dict[str, Any]]] = []
         target_base = target.rsplit("/", 1)[-1]
         for cid, prof in models.items():
             if cid.lower().rsplit("/", 1)[-1] != target_base:
                 continue
             prof_dep = str(prof.get("deployment") or "")
+            if require_local_only and prof_dep != "local":
+                continue
             if explicit_dep is not None and prof_dep and prof_dep != explicit_dep:
                 continue
             base_hits.append((cid, prof))
@@ -269,6 +275,26 @@ def check_co_residency_vram(
             "combined_est_vram_gib": combined,
             "max_vram_gb": float(max_vram_gb),
             "warning": None,
+        }
+
+    if w_dep == "unknown" and c_dep in ("local", "unknown"):
+        warn = (
+            f"Unverified single-GPU co-residency risk: worker ({w_cid or worker_model}) has unknown "
+            f"deployment and is paired with {c_dep} critic ({c_cid or critic_model}) against "
+            f"{float(max_vram_gb):.2f} GiB VRAM budget. Prefix local endpoints with `openai/` or "
+            f"pair with a cloud thinking critic (e.g. google/gemini-3.8-flash) to verify headroom."
+        )
+        return {
+            "ok": False,
+            "co_resident_local": False,
+            "risk": "UNKNOWN_CO_RESIDENCY",
+            "worker_model": w_cid or worker_model,
+            "critic_model": c_cid or critic_model,
+            "worker_est_vram_gib": w_vram,
+            "critic_est_vram_gib": c_vram,
+            "combined_est_vram_gib": None,
+            "max_vram_gb": float(max_vram_gb),
+            "warning": warn,
         }
 
     return {
