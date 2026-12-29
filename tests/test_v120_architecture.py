@@ -602,15 +602,25 @@ class TestCloudFloorAndSuitesV12(unittest.TestCase):
         self.assertIn('"LAWFUL"', sta01_hint)
         self.assertIn('"UNLAWFUL"', sta01_hint)
 
-        # 6-vendor catch #1: dimensionless kill-switch units pass while bogus non-string unit types fail closed
+        # 6-vendor catch #1: dimensionless kill-switch units pass while omitted physical units & non-string types fail closed
         for spec in (
             {"metric": "spirit", "op": "<", "threshold": 10.0, "unit": "", "action_enum": "REVERT"},
             {"metric": "round_trips", "op": ">", "threshold": 2, "action_enum": "THROTTLE"},
             {"metric": "water_cement_ratio", "op": ">", "threshold": 0.45, "unit": None, "action_enum": "HALT"},
+            {"metric": "temperature_sensor_error", "op": "!=", "threshold": 0, "unit": "", "action_enum": "REVERT"},
             {"metric": "power_factor", "op": "<", "threshold": 0.9, "unit": "dimensionless", "action_enum": "SWITCH"},
         ):
             ok, errs = evaluate_v12_kill_switch(spec)
             self.assertTrue(ok, f"Dimensionless spec failed: {spec} -> {errs}")
+
+        for phys_missing in (
+            {"metric": "junction_temp", "op": ">", "threshold": 95, "unit": "", "action_enum": "THROTTLE"},
+            {"metric": "board_power", "op": ">", "threshold": 45, "unit": "", "action_enum": "HALT"},
+            {"metric": "p99_latency", "op": ">", "threshold": 120, "unit": None, "action_enum": "ABORT"},
+        ):
+            ok, errs = evaluate_v12_kill_switch(phys_missing)
+            self.assertFalse(ok, f"Omitted physical unit should fail closed: {phys_missing}")
+            self.assertIn("missing_unit", errs)
 
         for bad_unit in (123, True, ["W"]):
             ok, errs = evaluate_v12_kill_switch(

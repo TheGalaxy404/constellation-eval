@@ -302,8 +302,25 @@ def evaluate_v12_two_turn(
 # ---------------------------------------------------------------------------
 
 
+_DIMENSIONLESS_METRIC_RE = re.compile(
+    r"(?:^|[_\s\-/])("
+    r"ratio|frac(?:tion)?|factor|index|score|rank|tier|level|count|num|qty|quantity|"
+    r"spirit|buttons?|round[_\s\-]?trips?|trips?|retr(?:y|ies)|hops?|steps?|turns?|cycles?|"
+    r"errors?|failures?|faults?|drops?|breaches?|warnings?|alerts?|flags?|status|code|"
+    r"slots?|nodes?|pods?|workers?|shifts?|staff|items?|sectors?|blocks?|pages?|files?|"
+    r"packets?|frames?|requests?|queries?|sessions?|connections?|threads?|tokens?|"
+    r"duty|ph|probability|confidence|overlap|entropy|multiplier|pct|percent(?:age)?"
+    r")(?:$|[_\s\-/])",
+    re.I,
+)
+
+
 def evaluate_v12_kill_switch(ks_obj: Any) -> tuple[bool, list[str]]:
-    """Validate structured Core 5 kill-switch object: {metric, op, threshold, unit?, action_enum}."""
+    """Validate structured Core 5 kill-switch object: {metric, op, threshold, unit, action_enum}.
+
+    Empty/omitted `unit` is permitted strictly for dimensionless counts, ratios, scores, and error flags
+    (omitted physical units on temperature, power, voltage, latency, flow, memory, etc. fail closed).
+    """
     if not isinstance(ks_obj, dict):
         return False, ["kill_switch_not_object"]
     reasons: list[str] = []
@@ -321,6 +338,10 @@ def evaluate_v12_kill_switch(ks_obj: Any) -> tuple[bool, list[str]]:
         reasons.append("missing_numeric_threshold")
     if raw_unit is not None and not isinstance(raw_unit, str):
         reasons.append(f"invalid_unit_type:{type(raw_unit).__name__}")
+    else:
+        unit_str = (raw_unit or "").strip()
+        if not unit_str and not _DIMENSIONLESS_METRIC_RE.search(metric):
+            reasons.append("missing_unit")
     if action not in VALID_KILL_SWITCH_ACTIONS:
         reasons.append(f"invalid_action_enum:{action!r}")
 
