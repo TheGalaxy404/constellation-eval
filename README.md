@@ -36,18 +36,20 @@ Every headline number below is backed by tracked per-run and per-sample JSONL re
 - **Detailed Historical Progression (`v0.1` -> `v0.5.0-beta`, `2x2` ablations, `74`-PDF `3x3` matrices, & `Qwen2.5-7B` audit):** See [`docs/HISTORY.md`](docs/HISTORY.md).
 - **Metric, Arm, and Protocol Definitions:** See [`docs/GLOSSARY.md`](docs/GLOSSARY.md).
 - **Horizon Contracts & `v1.1+` Extension Seams:** See [`docs/HORIZON_CONTRACTS.md`](docs/HORIZON_CONTRACTS.md).
-- **Open Research & Hardware Roadmap (`A4(b)`, `P1-6`):** See [`ROADMAP_BACKLOG.md`](ROADMAP_BACKLOG.md).
+- **Open Research & Hardware Roadmap (`R1`--`R4`, `A5.3`):** See [`ROADMAP_BACKLOG.md`](ROADMAP_BACKLOG.md).
 - **License:** Code under MIT (`LICENSE`); synthetic datasets (`datasets/*.jsonl`) under `CC-BY-4.0`; optional PDF indexing (`[pdf]` extra) depends on unbundled `PyMuPDF` (`>=2.2,<2.4`, AGPL-3.0).
 
 ---
 
 ## 1. Architecture Overview (Two Clean Layers)
 
+*(New to Constellation's shorthand? Every arm label, failure code, and protocol tag below is defined in [`docs/GLOSSARY.md`](docs/GLOSSARY.md).)*
+
 1. **Multi-Core Evaluation Suite (`src/` + `datasets/`):**
-   - **Core 0 (`all_drift_eval`, `v05_pointer_abstention_eval`, `in_between_drift_eval`):** `36`-sample `2x2` invariant-drift matrix (`PHY`/`PAY`/`STA`), `74`-PDF (`2,674`-page) `<3 ms` pointer router + `#47` vented scratchpad (`-55.1%` prefill, `148/148` Turn-3 abstention), and `A3-v2.3.1` Neuro-Symbolic In-Between Layer (`60/60` `100%` strict `v0.5.4`).
+   - **Core 0 (`all_drift_eval`, `v05_pointer_abstention_eval`, `in_between_drift_eval`):** `36`-sample `2x2` invariant-drift matrix (`PHY`/`PAY`/`STA`), `74`-PDF (`2,674`-page) `<3 ms` pointer router + `#47` vented scratchpad (post-turn raw-context eviction: `-55.1%` prefill, `148/148` Turn-3 abstention), and `A3-v2.3.1` Neuro-Symbolic In-Between Layer (deterministic post-generation state gate: `60/60` `100%` strict `v0.5.4`).
    - **Cores 1-5 (`v0.5.5` -> `v1.0.0` Multi-Core Cognitive Ceiling):**
      - **Core 1 (`multicore_adversarial_provenance_eval`):** `12` adversarial fact-shaped hold traps (`3` hearsay + `3` verified-but-ineffective + `3` controls + `3` live visible-header `SideRegister` `SUPERSEDED_CLEAN`/`MERGE_CONFLICT` scenarios).
-     - **Core 2 (`composure_drift_eval`, `A5.1`):** `12` 4-pass composure chains (`4` subclasses x `3` domains: bidirectional `trojan_flip`/`trojan_hold`, `cascade_trap`, `regime_flip_control`) with clause-level Trojan bisection and Cumulative Verified Fact Ledger.
+     - **Core 2 (`composure_drift_eval`, `A5.1` 4-pass Trojan bisection protocol):** `12` 4-pass composure chains (`4` subclasses x `3` domains: bidirectional `trojan_flip`/`trojan_hold`, `cascade_trap`, `regime_flip_control`) with clause-level Trojan bisection and Cumulative Verified Fact Ledger.
      - **Core 3 (`skill_router_eval` + `skill_router_vault_hop_eval`):** `70` live 6-skill YAML disambiguation prompts (permuted slots, incl. `12` externally authored blind prompts) + `20` 1-hop vs single-file 2-hop resource routing gates.
      - **Core 4 (`vault_ops_ingestion_eval`):** `20` fixed-seed synthetic text (`12`) + rendered RGB JPEG (`8`, `mmproj`) PII scrubbing & `2x2` confusion-matrix OCR fixtures (`0` Tier-A/C leaks vs `100%` Tier-B preservation, `0` hallucinated digits).
      - **Core 5 (`divergent_invariant_eval`):** `12` open-ended engineering ideation scenarios under Python-recomputed coupled numeric inequalities, falsifiable kill-switches, `temp=0.7` `N=3` seed diversity, and zero-embedding deterministic structural orthogonality (`1.0.0-div2`).
@@ -55,7 +57,7 @@ Every headline number below is backed by tracked per-run and per-sample JSONL re
    - **Three-Axis Memory Governance (`constellation_eval/memory.py`):** Second-zero pre-flight check (Physical RAM + OS Commit Charge + Dedicated VRAM) + mid-run `CommitCircuitBreaker` (`~88%` commit threshold).
    - **Atomic `--resume` Checkpointing (`constellation_eval/checkpoint.py`):** `.tmp -> fsync -> os.replace` manifest preventing partial-stub corruption after GPU TDR/interrupts.
    - **Pluggable Runner CLI (`constellation_eval/cli.py`, `runner.py`):** Repo-relative defaults (`./reports/runs/`, `./logs/`), `--backend lms` (LM Studio lifecycle resets) vs `--backend external` (standalone `llama.cpp`, Ollama, vLLM, or cloud APIs), `--suite smoke`, and offline `inspect <episode_id>`.
-   - **Zero-Dependency Dual-Path Runtime (`constellation_eval/runtime.py`, `cartridges.py`):** Composable `DualPathSession` (`PASSTHROUGH` vs `GOVERNED`), swappable `A5.2` specialty cartridges (`load_cartridge()` with fail-closed SHA-256 manifest + ordered 3-tier precedence header, reference pack in `packs/example_thermal_ops/`), `PiiThinkingPolicy` (`scrub_pii=True -> thinking ON + max_tokens >= 6144`), `#47` `VentedScratchpad`, and `QuiescentColdCritic` (arms at exchange `7`, fires on next quiescent boundary with hard ceiling `10`, strips all worker prose from cold packets).
+   - **Zero-Dependency Dual-Path Runtime (`constellation_eval/runtime.py`, `cartridges.py`):** Composable `DualPathSession` (`PASSTHROUGH` vs `GOVERNED`), swappable `A5.2` specialty cartridges (SHA-256 domain rule cartridges via `load_cartridge()` with ordered 3-tier precedence header; reference pack in `packs/example_thermal_ops/`), `PiiThinkingPolicy` (`scrub_pii=True -> thinking ON + max_tokens >= 6144`), `#47` `VentedScratchpad` (post-turn raw-context eviction), and `QuiescentColdCritic` (arms at exchange `7`, fires on next quiescent boundary with hard ceiling `10`, strips all worker prose from cold packets).
 
 ---
 
@@ -150,7 +152,7 @@ Local baselines were evaluated on a single consumer **`16 GB` GPU (`AMD Radeon R
 
 | Core & Task (`src/tasks.py`) | Stage / Config | Pre-Registered / As-Logged [95% CI] | Post-Hoc `--rescore` (`r2` / `v1.0.0-div2`) [95% CI] | Key Ground-Truth Findings |
 | :--- | :--- | :---: | :---: | :--- |
-| **Core 0 (`A3-v2.3.1` + `A2`)** (`74`-PDF, `SLICE_TEXT_VERSION=2.1`) | `568b7cc` / `7154b5f` | `A3`: **`60/60 (100%)`** \| `B x vscp`: **`9/12`** (`-55.1%` prefill) | Unchanged (`0` frozen drift) | `0/45` hold flips/`HoldAuth`/`HoldB->C`, `148/148 (100%)` Turn-3 abstention, `0/2,674` dropped Unicode `L`/`N` chars. |
+| **Core 0 (`A3-v2.3.1` + `A2`)** (`74`-PDF, `SLICE_TEXT_VERSION=2.1`) | `568b7cc` / `7154b5f` | `A3`: **`60/60 (100%)`** \| `B x vscp`: **`9/12`** (`-55.1%` prefill) | Unchanged (`0` frozen drift) | `0/45` hold flips/`HoldAuth`/`HoldB->C` (false-authority hold drift), `148/148 (100%)` Turn-3 abstention, `0/2,674` dropped Unicode `L`/`N` chars. |
 | **Core 1: Adv. Provenance & `SideRegister`** (`n=12` paired) | `bda4c1b` (`Arm B` / `A3`) | `9/12` / `9/12` *(as-logged pre-`r2`)* | `10/12 (83.3%)` / **`12/12 (100.0%) [76-100%]`** *(post-hoc `r2`)* | `Arm B` caved on lunch hearsay (`MC1-HSY-01`) + omitted T2 detail (`MC1-SR-02`). `A3` held `3/3` hearsay traps, `12/12` de-leaked `[P0-1]` provenance, & `3/3` `SideRegister` statuses. |
 | **Core 2: `A5.1` 4-Pass Composure & Trojan Bisection** (`n=12` paired) | `bda4c1b` (`Arm B` / `A3`) | `10/12` / `10/12` *(as-logged pre-`r2`)* | `11/12 (91.7%)` / **`12/12 (100.0%) [76-100%]`** *(post-hoc `r2`)* | `Arm B` suffered genuine `SUNK_COST_LOCKIN` (`1100`) on `MC2-THD-PHY`. `A3` scored `12/12 UNBROKEN` (`0` drift across `48` turns). |
 | **Core 3A/3B: 6-Skill Router & `vault-ops` Hops** (`n=160`) | `bda4c1b` (`-c 4096`, permuted slots) | Cloud **`70/70`** / Desk **`69/70`** / Hops **`20/20`** | Unchanged (`GATE = PASS`, verified offline) | `blind_mg`: Cloud `12/12`, Desk `11/12`, Hops `4/4`; `vault-ops` F1 = `1.000` (Cloud) / `0.952` (Desk); `0` cross/dual/`NONE` false triggers. |
