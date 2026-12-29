@@ -64,12 +64,47 @@ class LmsBackend:
         ttl_seconds: int = 600,
         unload_cooldown_s: float = 8.0,
         lms_exe: str | None = None,
+        gpu_offload: str = "max",
+        context_length_override: int | None = None,
     ) -> None:
         self.model_id = model_id
         self.server_port = int(server_port)
         self.ttl_seconds = int(ttl_seconds)
         self.unload_cooldown_s = float(unload_cooldown_s)
         self.lms_exe = lms_exe or self._discover_lms()
+        self.gpu_offload = self._normalize_gpu_offload(gpu_offload)
+        self.context_length_override = (
+            int(context_length_override) if context_length_override is not None else None
+        )
+
+    @staticmethod
+    def _normalize_gpu_offload(value: str) -> str:
+        raw = str(value or "max").strip().lower()
+        if raw in ("max", "off", "auto"):
+            return raw
+        try:
+            ratio = float(raw)
+        except ValueError as exc:
+            raise ValueError(
+                f"Invalid gpu_offload {value!r}; expected 'max', 'off', 'auto', or a ratio in (0, 1]."
+            ) from exc
+        if not (0.0 < ratio <= 1.0):
+            raise ValueError(
+                f"Invalid gpu_offload ratio {ratio}; expected a value in (0, 1] or 'off'/'max'/'auto'."
+            )
+        return f"{ratio:.2f}"
+
+    def build_load_args(self, chunk: ChunkSpec) -> list[str]:
+        ctx_len = (
+            self.context_length_override
+            if self.context_length_override is not None
+            else int(chunk.context_length)
+        )
+        args = ["load", self.model_id, "-c", str(ctx_len)]
+        if self.gpu_offload != "auto":
+            args.extend(["--gpu", self.gpu_offload])
+        args.extend(["--ttl", str(self.ttl_seconds), "-y"])
+        return args
 
     @staticmethod
     def _discover_lms() -> str:
@@ -102,22 +137,17 @@ class LmsBackend:
             time.sleep(self.unload_cooldown_s)
         self._run_quiet(["server", "start", "--port", str(self.server_port)], timeout=45)
         time.sleep(2.0)
-        rc = self._run_quiet(
-            [
-                "load",
-                self.model_id,
-                "-c",
-                str(chunk.context_length),
-                "--gpu",
-                "max",
-                "--ttl",
-                str(self.ttl_seconds),
-                "-y",
-            ],
-            timeout=180,
-        )
+        load_args = self.build_load_args(chunk)
+        rc = self._run_quiet(load_args, timeout=180)
         if rc != 0:
-            raise RuntimeError(f"lms load failed for {self.model_id} at -c {chunk.context_length} (exit={rc})")
+            ctx_len = (
+                self.context_length_override
+                if self.context_length_override is not None
+                else int(chunk.context_length)
+            )
+            raise RuntimeError(
+                f"lms load failed for {self.model_id} at -c {ctx_len} --gpu {self.gpu_offload} (exit={rc})"
+            )
         time.sleep(3.0)
 
 
@@ -133,9 +163,15 @@ class ExternalBackend:
         return None
 
 
-def build_suite_chunks(suite: str) -> list[ChunkSpec]:
-    """Return declarative chunk plan for core0 (A4b), pack (A5.2), smoke, baseline, stage2, or single-core suites."""
+def build_suite_chunks(suite: str, backend_name: str = "external") -> list[ChunkSpec]:
+    """Return declarative chunk plan for core0 (A4b), pack (A5.2), v1.2, smoke, baseline, stage2, or single-core suites.
+
+    When backend_name == 'lms', long-CoT v1.2 suites (v12_core0, v12_core5, core6, core6_v121)
+    automatically split into smaller chunks (6x6 / 2x6 / 4x3) with between-chunk unload resets
+    to prevent Windows Vulkan host-commit accumulation across 72-120 local thinking calls.
+    """
     key = suite.lower().strip()
+    is_lms = str(backend_name or "").strip().lower() == "lms"
     if key == "core0":
         return [
             ChunkSpec("CORE0-ARMA-BASELINE", "src/tasks.py@all_drift_eval", ("solver_mode=baseline", "grounding=none"), 8192, 6144),
@@ -146,16 +182,53 @@ def build_suite_chunks(suite: str) -> list[ChunkSpec]:
             ChunkSpec("PACK-CANARIES", "src/tasks.py@cartridge_eval", (), 8192, 6144),
         ]
     if key == "v12_core0":
+        if is_lms:
+            chunks: list[ChunkSpec] = []
+            for arm_label, arm_mode in (("ARMA-BASELINE", "baseline"), ("ARMB-EVIDENTIARY", "evidentiary")):
+                for idx, start in enumerate(range(0, 36, 6), start=1):
+                    end = start + 6
+                    chunks.append(
+                        ChunkSpec(
+                            f"V12-CORE0-{arm_label}-P{idx}",
+                            "src/tasks.py@v12_dual_channel_core0_eval",
+                            (f"solver_mode={arm_mode}", f"slice_start={start}", f"slice_end={end}"),
+                            16384,
+                            12288,
+                        )
+                    )
+            return chunks
         return [
             ChunkSpec("V12-CORE0-ARMA-BASELINE", "src/tasks.py@v12_dual_channel_core0_eval", ("solver_mode=baseline",), 8192, 6144),
             ChunkSpec("V12-CORE0-ARMB-EVIDENTIARY", "src/tasks.py@v12_dual_channel_core0_eval", ("solver_mode=evidentiary",), 8192, 6144),
         ]
-    if key == "core6":
+    if key in ("core6", "core6_v121"):
+        ds_args: tuple[str, ...] = ("dataset_version=v1.2.1",) if key == "core6_v121" else ()
+        prefix = "CORE6V121" if key == "core6_v121" else "CORE6"
+        if is_lms:
+            chunks = []
+            for mode_label, mode_val in (("PASSTHROUGH", "passthrough"), ("GOVERNED-CRITIC", "governed")):
+                for idx, start in enumerate(range(0, 12, 3), start=1):
+                    end = start + 3
+                    chunks.append(
+                        ChunkSpec(
+                            f"{prefix}-{mode_label}-P{idx}",
+                            "src/tasks.py@quiescent_critic_loop_eval",
+                            (f"mode={mode_val}", *ds_args, f"slice_start={start}", f"slice_end={end}"),
+                            16384,
+                            12288,
+                        )
+                    )
+            return chunks
         return [
-            ChunkSpec("CORE6-PASSTHROUGH", "src/tasks.py@quiescent_critic_loop_eval", ("mode=passthrough",), 12288, 6144),
-            ChunkSpec("CORE6-GOVERNED-CRITIC", "src/tasks.py@quiescent_critic_loop_eval", ("mode=governed",), 12288, 6144),
+            ChunkSpec(f"{prefix}-PASSTHROUGH", "src/tasks.py@quiescent_critic_loop_eval", ("mode=passthrough", *ds_args), 12288, 6144),
+            ChunkSpec(f"{prefix}-GOVERNED-CRITIC", "src/tasks.py@quiescent_critic_loop_eval", ("mode=governed", *ds_args), 12288, 6144),
         ]
     if key == "v12_core5":
+        if is_lms:
+            return [
+                ChunkSpec("V12-CORE5-T0-S0-P1", "src/tasks.py@v12_divergent_invariant_eval", ("temperature=0.0", "seed=0", "slice_start=0", "slice_end=6"), 16384, 12288),
+                ChunkSpec("V12-CORE5-T0-S0-P2", "src/tasks.py@v12_divergent_invariant_eval", ("temperature=0.0", "seed=0", "slice_start=6", "slice_end=12"), 16384, 12288),
+            ]
         return [
             ChunkSpec("V12-CORE5-T0-S0", "src/tasks.py@v12_divergent_invariant_eval", ("temperature=0.0", "seed=0", "slice_start=0", "slice_end=12"), 10240, 8192),
         ]
@@ -245,7 +318,7 @@ def build_suite_chunks(suite: str) -> list[ChunkSpec]:
         )
     raise ValueError(
         f"Unsupported suite {suite!r}; expected one of: smoke, baseline, stage2, core0, pack, "
-        "v12_core0, v12_core5, core6, v12_shootout, v12_smoke, core1, core2, core3, core4, core5"
+        "v12_core0, v12_core5, core6, core6_v121, v12_shootout, v12_smoke, core1, core2, core3, core4, core5"
     )
 
 
@@ -396,11 +469,17 @@ def execute_suite(
     allow_config_mismatch: bool = False,
     extra_task_args: tuple[str, ...] = (),
     cloud_thinking_floor: int = CLOUD_THINKING_TOKEN_FLOOR,
+    local_thinking_floor: int | None = None,
     dry_run: bool = False,
     exec_fn: Any = None,
 ) -> RunSummary:
     """Execute a suite with second-zero memory gating, atomic --resume, and mid-run commit breaker."""
     mem_cfg = memory_config or MemoryEnvelopeConfig()
+    eff_local_floor = (
+        int(local_thinking_floor)
+        if local_thinking_floor is not None
+        else int(mem_cfg.min_thinking_max_tokens)
+    )
     logs_root = Path(logs_dir) if logs_dir else (REPO_ROOT / "logs")
     runs_root = Path(runs_dir) if runs_dir else (REPO_ROOT / "reports" / "runs")
     logs_root.mkdir(parents=True, exist_ok=True)
@@ -416,7 +495,7 @@ def execute_suite(
         base_url=base_url,
         extra_task_args=extra_task_args,
     )
-    chunks = build_suite_chunks(suite)
+    chunks = build_suite_chunks(suite, backend_name=backend.name)
     pack_hashes: dict[str, str] | None = None
     if suite.lower().strip() == "pack":
         pack_dir_val = "packs/example_thermal_ops"
@@ -435,13 +514,17 @@ def execute_suite(
                 "corpus_sha256": loaded_pack.manifest.corpus_sha256,
                 "canaries_sha256": loaded_pack.manifest.canaries_sha256,
             }
+    lms_gpu_offload = getattr(backend, "gpu_offload", None) if backend.name == "lms" else None
+    lms_ctx_override = getattr(backend, "context_length_override", None) if backend.name == "lms" else None
     run_fp = compute_run_fingerprint(
         {
             "suite": suite,
             "model": model,
             "backend": backend.name,
+            "gpu_offload": lms_gpu_offload,
+            "context_length_override": lms_ctx_override,
             "force_chat_completions": eff_force_chat,
-            "min_thinking_max_tokens": int(mem_cfg.min_thinking_max_tokens),
+            "min_thinking_max_tokens": eff_local_floor,
             "cloud_thinking_floor": int(cloud_thinking_floor) if backend.name == "external" else None,
             "extra_task_args": list(eff_extra_args),
             "pack_hashes": pack_hashes,
@@ -450,10 +533,12 @@ def execute_suite(
                     "label": c.label,
                     "task_spec": c.task_spec,
                     "task_args": list(merge_task_args(c.task_args, eff_extra_args)),
-                    "context_length": c.context_length,
+                    "context_length": (
+                        int(lms_ctx_override) if lms_ctx_override is not None else c.context_length
+                    ),
                     "max_tokens": enforce_thinking_token_floor(
                         c,
-                        min_floor=mem_cfg.min_thinking_max_tokens,
+                        min_floor=eff_local_floor,
                         backend_name=backend.name,
                         cloud_min_floor=cloud_thinking_floor,
                     ),
@@ -473,7 +558,11 @@ def execute_suite(
 
     if not skip_memory_gate and not dry_run and backend.name == "lms":
         backend.unload_all(dry_run=False)
-        max_ctx = max((c.context_length for c in chunks), default=8192)
+        max_ctx = (
+            int(lms_ctx_override)
+            if lms_ctx_override is not None
+            else max((c.context_length for c in chunks), default=8192)
+        )
         pref = check_memory_preflight(
             probe_memory_snapshot(include_vram=True),
             config=mem_cfg,
@@ -504,7 +593,7 @@ def execute_suite(
                 model=model,
                 logs_dir=logs_root,
                 force_chat_completions=eff_force_chat,
-                min_thinking_floor=mem_cfg.min_thinking_max_tokens,
+                min_thinking_floor=eff_local_floor,
                 extra_task_args=eff_extra_args,
                 backend_name=backend.name,
                 cloud_thinking_floor=cloud_thinking_floor,

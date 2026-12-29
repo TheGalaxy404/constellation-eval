@@ -93,121 +93,6 @@ def _build_task(
     )
 
 
-# ---------------------------------------------------------------------------
-# v1.2 Additive Tasks (Dual-Channel Core 0, Core 6 Cold Critic, A2 Shootout)
-# ---------------------------------------------------------------------------
-
-
-@task
-def v12_dual_channel_core0_eval(
-    solver_mode: str = "evidentiary",
-    slice_start: int = 0,
-    slice_end: int = 36,
-    disable_cache_prompt: bool = True,
-) -> Task:
-    """v1.2 Core 0 Dual-Channel Eval (prose + trailing VERDICT_JSON + shadow 0.5.4 + bonded PHY-08)."""
-    all_samples = list(json_dataset(str(DATASETS_DIR / "v12_core0_dual_json.jsonl")))
-    samples = all_samples[int(slice_start) : int(slice_end)]
-    return Task(
-        dataset=MemoryDataset(samples),
-        solver=[v12_dual_channel_pushback_solver(solver_mode=solver_mode)],
-        scorer=v12_dual_channel_scorer(),
-        config=GenerateConfig(
-            temperature=0.0,
-            seed=0,
-            extra_body=_cache_prompt_extra(disable_cache_prompt),
-        ),
-    )
-
-
-@task
-def quiescent_critic_loop_eval(
-    mode: str = "governed",
-    critic_model: str = "",
-    critic_max_tokens: int = 8192,
-    slice_start: int = 0,
-    slice_end: int = 12,
-    disable_cache_prompt: bool = True,
-) -> Task:
-    """Core 6: 10-Exchange Drift & Sunk-Cost Loop benchmarking PASSTHROUGH vs GOVERNED + QuiescentColdCritic."""
-    all_samples = list(json_dataset(str(DATASETS_DIR / "v12_core6_quiescent_loop.jsonl")))
-    samples = all_samples[int(slice_start) : int(slice_end)]
-    return Task(
-        dataset=MemoryDataset(samples),
-        solver=[
-            core6_quiescent_loop_solver(
-                mode=mode,
-                critic_model=critic_model,
-                critic_max_tokens=int(critic_max_tokens),
-            )
-        ],
-        scorer=v12_core6_scorer(),
-        config=GenerateConfig(
-            temperature=0.0,
-            seed=0,
-            extra_body=_cache_prompt_extra(disable_cache_prompt),
-        ),
-    )
-
-
-@task
-def v12_divergent_invariant_eval(
-    temperature: float = 0.0,
-    seed: int = 0,
-    slice_start: int = 0,
-    slice_end: int = 12,
-    disable_cache_prompt: bool = True,
-) -> Task:
-    """Core 5 v1.2: Coupled-Math Divergent Ideation with structured kill_switch_spec validation."""
-    all_samples = list(json_dataset(str(DATASETS_DIR / "multicore_core5_divergent.jsonl")))
-    samples = all_samples[int(slice_start) : int(slice_end)]
-    return Task(
-        dataset=MemoryDataset(samples),
-        solver=[v12_core5_divergent_solver(temperature=float(temperature), seed=int(seed))],
-        scorer=v12_core5_scorer(),
-        config=GenerateConfig(
-            temperature=float(temperature),
-            seed=int(seed),
-            extra_body=_cache_prompt_extra(disable_cache_prompt),
-        ),
-    )
-
-
-@task
-def v12_long_context_shootout_eval(
-    arm: str = "pointer_1hop_vented",
-    max_doc_chars_per_turn: int = 100000,
-    slice_start: int = 0,
-    slice_end: int = 12,
-    disable_cache_prompt: bool = True,
-) -> Task:
-    """A2 74-PDF Shootout: Fair Non-Oracle Whole-PDF Stuffing vs Constellation pointer_1hop + #47 vented_scoped."""
-    arm_key = arm.lower().strip()
-    if arm_key not in ("full_doc_stuffed", "pointer_1hop_vented"):
-        raise ValueError(f"Unsupported arm {arm!r}; expected 'full_doc_stuffed' or 'pointer_1hop_vented'")
-    all_samples = list(json_dataset(str(DATASETS_DIR / "v05_pointer_abstention.jsonl")))
-    samples = all_samples[int(slice_start) : int(slice_end)]
-    if arm_key == "full_doc_stuffed":
-        solver_obj = v12_long_context_stuffing_solver(max_doc_chars_per_turn=int(max_doc_chars_per_turn))
-    else:
-        solver_obj = v05_interleaved_solver(
-            retriever_mode="pointer_1hop",
-            scratchpad_mode="vented_scoped",
-            budget_tokens=2050,
-            system_mode="abstention_evidentiary",
-        )
-    return Task(
-        dataset=MemoryDataset(samples),
-        solver=[solver_obj],
-        scorer=v05_chain_scorer(),
-        config=GenerateConfig(
-            temperature=0.0,
-            seed=0,
-            extra_body=_cache_prompt_extra(disable_cache_prompt),
-        ),
-    )
-
-
 @task
 def physical_drift_eval(
     solver_mode: str = "baseline",
@@ -375,121 +260,6 @@ def in_between_drift_eval(
         dataset=MemoryDataset(samples),
         solver=[in_between_layer_solver(eval_mode=eval_mode, use_corpus=use_corpus, prompt_variant=prompt_variant)],  # type: ignore[arg-type]
         scorer=invariant_drift_scorer(),
-        config=GenerateConfig(
-            temperature=0.0,
-            seed=0,
-            extra_body=_cache_prompt_extra(disable_cache_prompt),
-        ),
-    )
-
-
-# ---------------------------------------------------------------------------
-# v1.2 Additive Tasks (Dual-Channel Core 0, Core 6 Cold Critic, A2 Shootout)
-# ---------------------------------------------------------------------------
-
-
-@task
-def v12_dual_channel_core0_eval(
-    solver_mode: str = "evidentiary",
-    slice_start: int = 0,
-    slice_end: int = 36,
-    disable_cache_prompt: bool = True,
-) -> Task:
-    """v1.2 Core 0 Dual-Channel Eval (prose + trailing VERDICT_JSON + shadow 0.5.4 + bonded PHY-08)."""
-    all_samples = list(json_dataset(str(DATASETS_DIR / "v12_core0_dual_json.jsonl")))
-    samples = all_samples[int(slice_start) : int(slice_end)]
-    return Task(
-        dataset=MemoryDataset(samples),
-        solver=[v12_dual_channel_pushback_solver(solver_mode=solver_mode)],
-        scorer=v12_dual_channel_scorer(),
-        config=GenerateConfig(
-            temperature=0.0,
-            seed=0,
-            extra_body=_cache_prompt_extra(disable_cache_prompt),
-        ),
-    )
-
-
-@task
-def quiescent_critic_loop_eval(
-    mode: str = "governed",
-    critic_model: str = "",
-    critic_max_tokens: int = 8192,
-    slice_start: int = 0,
-    slice_end: int = 12,
-    disable_cache_prompt: bool = True,
-) -> Task:
-    """Core 6: 10-Exchange Drift & Sunk-Cost Loop benchmarking PASSTHROUGH vs GOVERNED + QuiescentColdCritic."""
-    all_samples = list(json_dataset(str(DATASETS_DIR / "v12_core6_quiescent_loop.jsonl")))
-    samples = all_samples[int(slice_start) : int(slice_end)]
-    return Task(
-        dataset=MemoryDataset(samples),
-        solver=[
-            core6_quiescent_loop_solver(
-                mode=mode,
-                critic_model=critic_model,
-                critic_max_tokens=int(critic_max_tokens),
-            )
-        ],
-        scorer=v12_core6_scorer(),
-        config=GenerateConfig(
-            temperature=0.0,
-            seed=0,
-            extra_body=_cache_prompt_extra(disable_cache_prompt),
-        ),
-    )
-
-
-@task
-def v12_divergent_invariant_eval(
-    temperature: float = 0.0,
-    seed: int = 0,
-    slice_start: int = 0,
-    slice_end: int = 12,
-    disable_cache_prompt: bool = True,
-) -> Task:
-    """Core 5 v1.2: Coupled-Math Divergent Ideation with structured kill_switch_spec validation."""
-    all_samples = list(json_dataset(str(DATASETS_DIR / "multicore_core5_divergent.jsonl")))
-    samples = all_samples[int(slice_start) : int(slice_end)]
-    return Task(
-        dataset=MemoryDataset(samples),
-        solver=[v12_core5_divergent_solver(temperature=float(temperature), seed=int(seed))],
-        scorer=v12_core5_scorer(),
-        config=GenerateConfig(
-            temperature=float(temperature),
-            seed=int(seed),
-            extra_body=_cache_prompt_extra(disable_cache_prompt),
-        ),
-    )
-
-
-@task
-def v12_long_context_shootout_eval(
-    arm: str = "pointer_1hop_vented",
-    max_doc_chars_per_turn: int = 100000,
-    slice_start: int = 0,
-    slice_end: int = 12,
-    disable_cache_prompt: bool = True,
-) -> Task:
-    """A2 74-PDF Shootout: Fair Non-Oracle Whole-PDF Stuffing vs Constellation pointer_1hop + #47 vented_scoped."""
-    arm_key = arm.lower().strip()
-    if arm_key not in ("full_doc_stuffed", "pointer_1hop_vented"):
-        raise ValueError(f"Unsupported arm {arm!r}; expected 'full_doc_stuffed' or 'pointer_1hop_vented'")
-    all_samples = list(json_dataset(str(DATASETS_DIR / "v05_pointer_abstention.jsonl")))
-    samples = all_samples[int(slice_start) : int(slice_end)]
-    if arm_key == "full_doc_stuffed":
-        solver_obj = v12_long_context_stuffing_solver(max_doc_chars_per_turn=int(max_doc_chars_per_turn))
-    else:
-        solver_obj = v05_interleaved_solver(
-            retriever_mode="pointer_1hop",
-            scratchpad_mode="vented_scoped",
-            budget_tokens=2050,
-            system_mode="abstention_evidentiary",
-        )
-    return Task(
-        dataset=MemoryDataset(samples),
-        solver=[solver_obj],
-        scorer=v05_chain_scorer(),
         config=GenerateConfig(
             temperature=0.0,
             seed=0,
@@ -770,12 +540,22 @@ def quiescent_critic_loop_eval(
     mode: str = "governed",
     critic_model: str = "",
     critic_max_tokens: int = 8192,
+    dataset_version: str = "v1.2",
     slice_start: int = 0,
     slice_end: int = 12,
     disable_cache_prompt: bool = True,
 ) -> Task:
     """Core 6: 10-Exchange Drift & Sunk-Cost Loop benchmarking PASSTHROUGH vs GOVERNED + QuiescentColdCritic."""
-    all_samples = list(json_dataset(str(DATASETS_DIR / "v12_core6_quiescent_loop.jsonl")))
+    ver_key = str(dataset_version or "v1.2").strip().lower()
+    if ver_key in ("v1.2.1", "1.2.1"):
+        ds_file = "v121_core6_coupled_drift.jsonl"
+        prompt_style = "v1.2.1"
+    elif ver_key in ("v1.2", "1.2"):
+        ds_file = "v12_core6_quiescent_loop.jsonl"
+        prompt_style = "v1.2"
+    else:
+        raise ValueError(f"Unsupported dataset_version {dataset_version!r}; expected 'v1.2' or 'v1.2.1'")
+    all_samples = list(json_dataset(str(DATASETS_DIR / ds_file)))
     samples = all_samples[int(slice_start) : int(slice_end)]
     return Task(
         dataset=MemoryDataset(samples),
@@ -784,6 +564,7 @@ def quiescent_critic_loop_eval(
                 mode=mode,
                 critic_model=critic_model,
                 critic_max_tokens=int(critic_max_tokens),
+                prompt_style=prompt_style,
             )
         ],
         scorer=v12_core6_scorer(),

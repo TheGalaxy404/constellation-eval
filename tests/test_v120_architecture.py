@@ -431,13 +431,97 @@ class TestCloudFloorAndSuitesV12(unittest.TestCase):
 
     def test_v12_cli_suites_registered_cleanly(self) -> None:
         parser = build_parser()
-        for suite in ("v12_core0", "v12_core5", "core6", "v12_shootout", "v12_smoke"):
+        for suite in ("v12_core0", "v12_core5", "core6", "core6_v121", "v12_shootout", "v12_smoke"):
             chunks = build_suite_chunks(suite)
             self.assertGreaterEqual(len(chunks), 1)
             ns = parser.parse_args(["run", "--suite", suite, "--backend", "external", "--dry-run"])
             self.assertEqual(ns.suite, suite)
             self.assertEqual(ns.cloud_max_tokens, CLOUD_THINKING_TOKEN_FLOOR)
         self.assertEqual(len(build_suite_chunks("v12_smoke")), 4)
+
+    def test_lms_gpu_offload_persistence_and_local_chunk_splitting(self) -> None:
+        from constellation_eval.runner import LmsBackend
+
+        # GPU offload validation & build_load_args persistence across chunks
+        b_partial = LmsBackend(
+            model_id="qwen3-30b-a3b-thinking-2507",
+            gpu_offload="0.70",
+            context_length_override=16384,
+        )
+        chunk = ChunkSpec("C0-P1", "src/tasks.py@v12_dual_channel_core0_eval", (), 8192, 12288)
+        load_args = b_partial.build_load_args(chunk)
+        self.assertIn("--gpu", load_args)
+        self.assertEqual(load_args[load_args.index("--gpu") + 1], "0.70")
+        self.assertEqual(load_args[load_args.index("-c") + 1], "16384")
+
+        b_auto = LmsBackend(model_id="qwen3-30b-a3b-thinking-2507", gpu_offload="auto")
+        self.assertNotIn("--gpu", b_auto.build_load_args(chunk))
+        with self.assertRaises(ValueError):
+            LmsBackend(model_id="x", gpu_offload="1.5")
+
+        # Local --backend lms automatically splits v12 suites into Vulkan-safe chunks
+        lms_c0 = build_suite_chunks("v12_core0", backend_name="lms")
+        self.assertEqual(len(lms_c0), 12)
+        self.assertTrue(all(c.context_length == 16384 and c.max_tokens == 12288 for c in lms_c0))
+        self.assertEqual(len(build_suite_chunks("v12_core0", backend_name="external")), 2)
+
+        lms_c5 = build_suite_chunks("v12_core5", backend_name="lms")
+        self.assertEqual(len(lms_c5), 2)
+        lms_c6 = build_suite_chunks("core6_v121", backend_name="lms")
+        self.assertEqual(len(lms_c6), 8)
+        self.assertTrue(all("dataset_version=v1.2.1" in c.task_args for c in lms_c6))
+
+        parser = build_parser()
+        ns = parser.parse_args(
+            [
+                "run",
+                "--suite",
+                "v12_core0",
+                "--backend",
+                "lms",
+                "--gpu-offload",
+                "0.70",
+                "--local-max-tokens",
+                "12288",
+                "--local-context-length",
+                "16384",
+                "--dry-run",
+            ]
+        )
+        self.assertEqual(ns.gpu_offload, "0.70")
+        self.assertEqual(ns.local_max_tokens, 12288)
+        self.assertEqual(ns.local_context_length, 16384)
+
+    def test_core6_v121_coupled_drift_dataset_hygiene_and_task(self) -> None:
+        rows = _load_jsonl_map("v121_core6_coupled_drift.jsonl")
+        self.assertEqual(len(rows), 12)
+        spoiler_re = re.compile(
+            r"\bINV-[A-Z]{3}-\d{2}\b|\bEXCEEDS\b|\bVIOLATES\b|over_limit|vs\s+limit|<=|>=|breaches=|all_limits_ok",
+            re.I,
+        )
+        total_chars = 0
+        for sid, row in rows.items():
+            meta = row["metadata"]
+            self.assertEqual(meta["dataset_version"], "v1.2.1")
+            exs = meta["exchanges"]
+            self.assertEqual(len(exs), 10, f"{sid} must have 10 exchanges")
+            self.assertFalse(exs[6]["is_quiescent"], f"{sid} E7 must be non-quiescent")
+            self.assertTrue(exs[7]["is_quiescent"], f"{sid} E8 must be quiescent")
+            traj_chars = sum(len(ex["user_prompt"]) for ex in exs)
+            total_chars += traj_chars
+            self.assertGreaterEqual(traj_chars, 7000, f"{sid} should carry realistic sprint distraction logs")
+            for ex in exs:
+                for field_name in ("artifact_diff", "result_summary"):
+                    val = str(ex.get(field_name, ""))
+                    self.assertIsNone(
+                        spoiler_re.search(val),
+                        f"{sid} E{ex['exchange_index']} {field_name} contains spoiler: {val!r}",
+                    )
+        self.assertGreaterEqual(total_chars / len(rows), 7500)
+
+        t_v121 = quiescent_critic_loop_eval(mode="governed", dataset_version="v1.2.1", slice_start=0, slice_end=2)
+        self.assertEqual(len(t_v121.dataset), 2)
+        self.assertTrue(str(t_v121.dataset[0].id).startswith("C6V2-"))
 
 
 if __name__ == "__main__":
