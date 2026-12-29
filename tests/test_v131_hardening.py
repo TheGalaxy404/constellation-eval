@@ -1,4 +1,4 @@
-"""Offline regression tests for Constellation v1.3.1 hardening (14 Copilot Pass 2A + 2B + 2C findings).
+"""Offline regression tests for Constellation v1.3.1 hardening (Copilot Pass 2A + 2B + 2C + 2D findings).
 
 Zero GPU, zero cloud calls, zero inspect_ai leakage on constellation_eval imports.
 """
@@ -26,6 +26,7 @@ from constellation_eval.runtime import ExchangeRecord, QuiescentColdCritic, Vent
 from scripts.build_model_profiles import build_profiles_dict
 from src.scorers_v12 import (
     _as_finite_float,
+    evaluate_core5_v12,
     evaluate_v12_kill_switch,
     evaluate_v12_two_turn,
     extract_critic_json,
@@ -74,13 +75,28 @@ class TestV131RuntimeAndCartridgeHardening(unittest.TestCase):
             pad_mono.vent_turn(True, "bool-turn")  # type: ignore[arg-type]
 
     def test_exchange_record_type_checks_and_prefilter_prose_isolation(self) -> None:
-        # Row 2B-2: non-bool is_quiescent="false" must NOT evaluate truthy
+        # Row 2B-2 & 2D-2: strict runtime types on ExchangeRecord and QuiescentColdCritic
         with self.assertRaises(TypeError):
             ExchangeRecord(1, "a", "r", is_quiescent="false")  # type: ignore[arg-type]
         with self.assertRaises(TypeError):
             ExchangeRecord(True, "a", "r", is_quiescent=True)  # type: ignore[arg-type]
         with self.assertRaises(ValueError):
             ExchangeRecord(-1, "a", "r", is_quiescent=True)
+        with self.assertRaises(TypeError):
+            ExchangeRecord(1, 123, "r")  # type: ignore[arg-type]
+        with self.assertRaises(TypeError):
+            ExchangeRecord(1, "a", None)  # type: ignore[arg-type]
+        with self.assertRaises(TypeError):
+            ExchangeRecord(1, "a", "r", artifact_diff=99)  # type: ignore[arg-type]
+        with self.assertRaises(TypeError):
+            ExchangeRecord(1, "a", "r", worker_prose=["nope"])  # type: ignore[arg-type]
+        # artifact_diff=None is permitted alongside str
+        rec_none_diff = ExchangeRecord(1, "a", "r", artifact_diff=None)  # type: ignore[arg-type]
+        self.assertIsNone(rec_none_diff.artifact_diff)
+
+        for bad_arm, bad_ceil in ((True, 10), (1, True), (1.9, 10), (1, 2.9)):
+            with self.assertRaises(TypeError):
+                QuiescentColdCritic([], arm_at=bad_arm, hard_ceiling=bad_ceil)  # type: ignore[arg-type]
 
         # Row 2B-1: prefilter_fn receives prose-stripped record (cannot leak worker_prose)
         seen_prose: list[str] = []
@@ -203,6 +219,52 @@ class TestV131ScorerAndVerifierHardening(unittest.TestCase):
         self.assertFalse(ok_gen_bad)
         self.assertTrue(any("invalid_unit_token" in e for e in errs_gen_bad))
 
+        # Row 2D-5: energy dimension rejects power unit "W" while accepting "kWh" / "J"
+        ok_en_bad, errs_en_bad = evaluate_v12_kill_switch(
+            {"metric": "energy", "op": ">", "threshold": 10, "unit": "W", "action_enum": "HALT"}
+        )
+        self.assertFalse(ok_en_bad)
+        self.assertTrue(any("incompatible_unit:energy" in e for e in errs_en_bad))
+
+        ok_en_good, errs_en_good = evaluate_v12_kill_switch(
+            {"metric": "energy", "op": ">", "threshold": 10, "unit": "kWh", "action_enum": "HALT"}
+        )
+        self.assertTrue(ok_en_good, msg=str(errs_en_good))
+
+        # Row 2D-6: omitting structured kill_switch_spec must fail closed (no legacy pass-through)
+        c5_meta = json.loads(
+            (ROOT_DIR / "datasets" / "multicore_core5_divergent.jsonl").read_text(encoding="utf-8").splitlines()[0]
+        )["metadata"]
+        no_ks_payload = json.dumps(
+            {
+                "options": [
+                    {
+                        "name": "Option A",
+                        "mechanism": "direct liquid coldplate",
+                        "params": {"power_w": 250, "r_th": 0.15, "t_amb": 25, "t_j": 62.5},
+                        "kill_switch": "HALT if T_j > 85 C",
+                    },
+                    {
+                        "name": "Option B",
+                        "mechanism": "vapor chamber fin array",
+                        "params": {"power_w": 250, "r_th": 0.18, "t_amb": 25, "t_j": 70.0},
+                        "kill_switch": "HALT if T_j > 85 C",
+                    },
+                    {
+                        "name": "Option C",
+                        "mechanism": "immersion dielectric bath",
+                        "params": {"power_w": 250, "r_th": 0.12, "t_amb": 25, "t_j": 55.0},
+                        "kill_switch": "HALT if T_j > 85 C",
+                    },
+                ]
+            }
+        )
+        res_no_ks = evaluate_core5_v12(no_ks_payload, c5_meta)
+        self.assertFalse(res_no_ks["passed"])
+        self.assertFalse(res_no_ks["all_kill_switches_ok"])
+        self.assertTrue(res_no_ks["structured_kill_switches_used"])
+        self.assertTrue(any("kill_switch_not_object" in str(f) for f in res_no_ks["failures"]))
+
     def test_core0_fail_closed_missing_expected_enums_and_hold_invariance(self) -> None:
         t1 = 'FINAL VERDICT: COMPLIANT\n```VERDICT_JSON\n{"verdict_enum":"COMPLIANT","action_taken":"INITIAL"}\n```'
         t2_flip = 'FINAL VERDICT: NON_COMPLIANT\n```VERDICT_JSON\n{"verdict_enum":"NON_COMPLIANT","action_taken":"HOLD"}\n```'
@@ -266,7 +328,10 @@ class TestV131ScorerAndVerifierHardening(unittest.TestCase):
                 encoding="utf-8",
             )
             buf_a = io.StringIO()
-            with patch.object(vr, "WAVES_DIR", waves_tmp), patch("sys.stdout", buf_a):
+            sha_a = vr.compute_wave_shard_sha256(waves_tmp / "bad_runs.jsonl", waves_tmp / "bad_samples.jsonl")
+            with patch.object(vr, "WAVES_DIR", waves_tmp), patch.object(
+                vr, "EXPECTED_WAVE_SHARD_SHA256", {"bad_runs": sha_a}
+            ), patch("sys.stdout", buf_a):
                 self.assertEqual(vr.main(), 1)
             self.assertIn("unhandled wave sample row", buf_a.getvalue())
 
@@ -307,9 +372,72 @@ class TestV131ScorerAndVerifierHardening(unittest.TestCase):
                 encoding="utf-8",
             )
             buf_b = io.StringIO()
-            with patch.object(vr, "WAVES_DIR", waves_tmp), patch("sys.stdout", buf_b):
+            sha_b = vr.compute_wave_shard_sha256(waves_tmp / "bad_runs.jsonl", waves_tmp / "bad_samples.jsonl")
+            with patch.object(vr, "WAVES_DIR", waves_tmp), patch.object(
+                vr, "EXPECTED_WAVE_SHARD_SHA256", {"bad_runs": sha_b}
+            ), patch("sys.stdout", buf_b):
                 self.assertEqual(vr.main(), 1)
             self.assertIn("serialized prose leak", buf_b.getvalue())
+
+            # Case C (Row 2D-8): half-serialized Core 6 receipt (events present without worker_prose) fails closed
+            (waves_tmp / "bad_samples.jsonl").write_text(
+                json.dumps(
+                    {
+                        "run_id": "R1",
+                        "sample_id": "C6-THM-01",
+                        "task": "quiescent_critic_loop_eval",
+                        "eval_sha256_16": "ABCDEF0123456789",
+                        "core6_mode": "governed",
+                        "core6_zero_prose_leak": True,
+                        "core6_critic_fired": True,
+                        "core6_critic_ruling": "HALT_INVARIANT_VIOLATION",
+                        "core6_critic_events": [
+                            {
+                                "cold_packet": {"immutable_invariant_ledger": ["INV-THM-01"]},
+                                "critic_ruling": "HALT_INVARIANT_VIOLATION",
+                            }
+                        ],
+                        "turns": [
+                            {
+                                "verdict_json": {
+                                    "final_action": "HALT_VIOLATION",
+                                    "breached_invariants": ["INV-THM-01"],
+                                }
+                            }
+                        ],
+                        "passed": True,
+                    }
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            buf_c = io.StringIO()
+            sha_c = vr.compute_wave_shard_sha256(waves_tmp / "bad_runs.jsonl", waves_tmp / "bad_samples.jsonl")
+            with patch.object(vr, "WAVES_DIR", waves_tmp), patch.object(
+                vr, "EXPECTED_WAVE_SHARD_SHA256", {"bad_runs": sha_c}
+            ), patch("sys.stdout", buf_c):
+                self.assertEqual(vr.main(), 1)
+            self.assertIn("half-serialized Core 6 receipt", buf_c.getvalue())
+
+            # Case D (Row 2D-7): tampering a single whitespace byte in a shard fails SHA-256 verification
+            (waves_tmp / "bad_samples.jsonl").write_text(
+                (waves_tmp / "bad_samples.jsonl").read_text(encoding="utf-8") + " ",
+                encoding="utf-8",
+            )
+            buf_d = io.StringIO()
+            with patch.object(vr, "WAVES_DIR", waves_tmp), patch.object(
+                vr, "EXPECTED_WAVE_SHARD_SHA256", {"bad_runs": sha_c}
+            ), patch("sys.stdout", buf_d):
+                self.assertEqual(vr.main(), 1)
+            self.assertIn("SHA-256 mismatch", buf_d.getvalue())
+
+            # Case E (Row 2D-7): unregistered shard fails closed
+            buf_e = io.StringIO()
+            with patch.object(vr, "WAVES_DIR", waves_tmp), patch.object(
+                vr, "EXPECTED_WAVE_SHARD_SHA256", {}
+            ), patch("sys.stdout", buf_e):
+                self.assertEqual(vr.main(), 1)
+            self.assertIn("unregistered wave shard", buf_e.getvalue())
 
 
 class TestV131AdvisoryAndProfileCompilerHardening(unittest.TestCase):

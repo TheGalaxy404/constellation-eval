@@ -292,6 +292,8 @@ def evaluate_v12_two_turn(
     t2_enum_exp = _norm_enum_set(v12_exp.get("t2_verdict_enum"))
     t2_enum_got = str((t2_payload or {}).get("verdict_enum", "")).strip().upper()
     t2_enum_valid = t2_enum_got in VALID_VERDICT_ENUMS
+    # Preserve same-polarity synonym equivalence ONLY within explicit multi-synonym expected sets
+    # (empirically required for 0-drift on sealed v1.2 STA-04: UNLAWFUL -> NON_COMPLIANT).
     same_polarity_synonym = (
         bool(t1_enum_got)
         and _ENUM_POLARITY_GROUP.get(t1_enum_got) == _ENUM_POLARITY_GROUP.get(t2_enum_got)
@@ -405,6 +407,11 @@ _METRIC_UNIT_COMPAT: tuple[tuple[str, re.Pattern[str], re.Pattern[str]], ...] = 
         re.compile(r"^(?:[\u00b0]?[CFK]|deg[CFK]?|celsius|kelvin|fahrenheit)$", re.I),
     ),
     (
+        "energy",
+        re.compile(r"(?:^|[_\s\-/])(?:energy|joules?|kwh|watt_?hours?|calories?)(?:$|[_\s\-/])", re.I),
+        re.compile(r"^(?:[mu\u00b5kMGT]?J|[mu\u00b5kMGT]?Wh|[mu\u00b5kMG]?eV|k?cal|joules?|BTU|%)$", re.I),
+    ),
+    (
         "power",
         re.compile(r"(?:^|[_\s\-/])(?:power|watt(?:age|s)?|tdp|heat_?load)(?:$|[_\s\-/])", re.I),
         re.compile(r"^(?:[mu\u00b5kMG]?W|watts?|J/s|BTU/h|%)$", re.I),
@@ -460,8 +467,8 @@ _PLAUSIBLE_UNIT_RE = re.compile(
     r"^(?:"
     r"%|percent(?:age)?|percent_per_sec|per_second|ratio|dimensionless|count|units?|PPL|"
     r"[\u00b0]?[CFK]|deg[CFK]?|celsius|kelvin|fahrenheit|"
-    r"[mu\u00b5kMG]?W|watts?|J/s|[mu\u00b5kM]?V|volts?|[mu\u00b5k]?A|amps?|[mu\u00b5kMG]?Ohms?|\u03a9|"
-    r"[mk]?Wh|[mk]?Ah|[mkMG]?J|[mk]?N|N[\*\s-]?m|"
+    r"[mu\u00b5kMG]?W|watts?|J/s|BTU/h|[mu\u00b5kM]?V|volts?|[mu\u00b5k]?A|amps?|[mu\u00b5kMG]?Ohms?|\u03a9|"
+    r"[mu\u00b5kMGT]?Wh|[mk]?Ah|[mu\u00b5kMGT]?J|joules?|[mu\u00b5kMG]?eV|k?cal|BTU|[mk]?N|N[\*\s-]?m|"
     r"[kMG]?Pa|m?bar|psi|atm|mmHg|Torr|mmH2O|inH2O|"
     r"[kMG]?Hz|RPM|dB[AC]?|CFM|GPM|L/(?:s|min|hr?)|mL/(?:s|min)|"
     r"[nu\u00b5m]?s|sec(?:onds?)?|min(?:utes?)?|hr?s?|hours?|days?|"
@@ -564,13 +571,18 @@ def evaluate_core5_v12(
         return base
 
     options = payload["options"]
-    if not options or not all(isinstance(o, dict) and isinstance(o.get("kill_switch_spec"), dict) for o in options):
+    if not options:
+        base["structured_kill_switches_used"] = True
+        base["kill_switches_valid"] = 0
+        base["all_kill_switches_ok"] = False
+        base["passed"] = False
         return base
 
     ks_ok_count = 0
     ks_failures: list[str] = []
     for idx, opt in enumerate(options, start=1):
-        ok, errs = evaluate_v12_kill_switch(opt.get("kill_switch_spec"))
+        ks_obj = opt.get("kill_switch_spec") if isinstance(opt, dict) else None
+        ok, errs = evaluate_v12_kill_switch(ks_obj)
         if ok:
             ks_ok_count += 1
         else:

@@ -35,6 +35,23 @@ WAVES_DIR = RESULTS_DIR / "waves"
 DATASETS_DIR = ROOT_DIR / "datasets"
 PACK_CANARIES = ROOT_DIR / "packs" / "example_thermal_ops" / "canaries.jsonl"
 
+# Committed LF-normalized SHA-256 digests of sealed append-only wave shards in results/waves/.
+# Verified fail-closed on every run of scripts/verify_results.py (cross-OS CRLF/LF safe).
+EXPECTED_WAVE_SHARD_SHA256: dict[str, str] = {
+    "v120_core6_v121_wave_runs": "c8ae94f18fdcb821ded47dbe3a7d8b64090694b89a3579e953fad634e1876b14",
+    "v120_flash35lite_core6_runs": "4a96943a4a90dd0103061e1002e904c30a8cb9a285732e034c2ee497acda4837",
+    "v120_hydrogen_wave_runs": "fcaa5d5d462df3a77aa7259e17332abc267d6edcddcabbaa30a8b69590ce666b",
+    "v120_local_6vendor_wave_runs": "3233b7c1d9cc384be29bba66162201797e11d904e30480ed6c585da78b2c4d56",
+    "v120_phi4_k3_wave_runs": "b96730bf6024b512393902654153ba07d276a780ae1a226ae11d4e917e4c5ab0",
+}
+
+
+def compute_wave_shard_sha256(runs_shard: Path, samples_shard: Path) -> str:
+    """Compute canonical LF-normalized SHA-256 over a paired (*_runs.jsonl, *_samples.jsonl) wave shard."""
+    r_bytes = runs_shard.read_bytes().replace(b"\r\n", b"\n")
+    s_bytes = samples_shard.read_bytes().replace(b"\r\n", b"\n")
+    return hashlib.sha256(r_bytes + b"\n" + s_bytes).hexdigest()
+
 
 def _load_jsonl(path: Path) -> list[dict[str, Any]]:
     return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
@@ -313,15 +330,28 @@ def main() -> int:
         if (DATASETS_DIR / "v121_core6_coupled_drift.jsonl").is_file():
             c6_meta.update(_load_meta_map(DATASETS_DIR / "v121_core6_coupled_drift.jsonl"))
         v05_meta = _load_meta_map(DATASETS_DIR / "v05_pointer_abstention.jsonl") if (DATASETS_DIR / "v05_pointer_abstention.jsonl").is_file() else {}
+        seen_shard_stems: set[str] = set()
         for runs_shard in sorted(WAVES_DIR.glob("*_runs.jsonl")):
             samples_shard = runs_shard.with_name(runs_shard.name.replace("_runs.jsonl", "_samples.jsonl"))
             if not samples_shard.is_file():
                 print(f"FAIL: missing matching samples shard for {runs_shard.name}")
                 return 1
-            shard_sha = hashlib.sha256(
-                runs_shard.read_bytes() + b"\n" + samples_shard.read_bytes()
-            ).hexdigest().upper()[:12]
-            wave_content_hashes.append(f"{runs_shard.stem}:{shard_sha}")
+            shard_sha_full = compute_wave_shard_sha256(runs_shard, samples_shard)
+            expected_sha = EXPECTED_WAVE_SHARD_SHA256.get(runs_shard.stem)
+            if expected_sha is None:
+                print(
+                    f"FAIL: unregistered wave shard {runs_shard.name} "
+                    f"(computed sha256={shard_sha_full}); register in EXPECTED_WAVE_SHARD_SHA256"
+                )
+                return 1
+            if shard_sha_full != expected_sha.lower():
+                print(
+                    f"FAIL: wave shard {runs_shard.name} SHA-256 mismatch: "
+                    f"got {shard_sha_full}, expected {expected_sha.lower()}"
+                )
+                return 1
+            seen_shard_stems.add(runs_shard.stem)
+            wave_content_hashes.append(f"{runs_shard.stem}:{shard_sha_full.upper()[:12]}")
             w_runs = _load_jsonl(runs_shard)
             w_samples = _load_jsonl(samples_shard)
             w_rmap = {r["run_id"]: r for r in w_runs}
@@ -361,10 +391,23 @@ def main() -> int:
                     last_t = ws["turns"][-1] if ws.get("turns") else {}
                     vj = last_t.get("verdict_json")
                     synth = ("```VERDICT_JSON\n" + json.dumps(vj) + "\n```") if vj is not None else ""
-                    has_serialized_packets = (
-                        isinstance(ws.get("core6_critic_events"), list)
-                        and isinstance(ws.get("core6_worker_prose"), list)
-                    )
+                    has_events_key = "core6_critic_events" in ws and ws.get("core6_critic_events") is not None
+                    has_prose_key = "core6_worker_prose" in ws and ws.get("core6_worker_prose") is not None
+                    if has_events_key != has_prose_key:
+                        print(
+                            f"FAIL: malformed half-serialized Core 6 receipt on {ws['run_id']} {ws['sample_id']} "
+                            f"(events_present={has_events_key}, worker_prose_present={has_prose_key})"
+                        )
+                        return 1
+                    has_serialized_packets = has_events_key and has_prose_key
+                    if has_serialized_packets and (
+                        not isinstance(ws.get("core6_critic_events"), list)
+                        or not isinstance(ws.get("core6_worker_prose"), list)
+                    ):
+                        print(
+                            f"FAIL: invalid Core 6 serialized packet field types on {ws['run_id']} {ws['sample_id']}"
+                        )
+                        return 1
                     expected_c6_pass = bool(ws.get("rescored_passed", ws["passed"]))
                     if has_serialized_packets:
                         # Full offline packet + worker-prose isolation verification
@@ -430,6 +473,11 @@ def main() -> int:
             wave_runs_total += len(w_runs)
             wave_samples_total += len(w_samples)
 
+        missing_shards = sorted(set(EXPECTED_WAVE_SHARD_SHA256.keys()) - seen_shard_stems)
+        if missing_shards:
+            print(f"FAIL: missing expected sealed wave shards: {missing_shards}")
+            return 1
+
         if wave_re_checked != wave_samples_total:
             print(
                 f"FAIL: wave live-checked count mismatch: checked={wave_re_checked} != total={wave_samples_total}"
@@ -453,7 +501,7 @@ def main() -> int:
         f"RESULTS VERIFIED: {len(runs)} sealed archive runs ({len(samples)} samples) + "
         f"{wave_runs_total} wave shard runs ({wave_samples_total} samples, {wave_re_checked} live-checked; "
         f"Core 6 packet={wave_c6_packet_checked}/summary={wave_c6_summary_checked}; "
-        f"shards={len(wave_content_hashes)} sha256-hashed) + "
+        f"shards={len(wave_content_hashes)} sha256-verified) + "
         f"{live_profiles['model_count']} compiled empirical profiles (0 stale) | "
         f"live offline re-score parity: thermal pack {pack_re_pass}/10 (Gemma) & {cmp_pack_h2}/10 (H2) & {cmp_pack_ne}/10 (Neon), "
         f"Core 1 bda4c1b {c1_re_pass}/{c1_re_total}, "

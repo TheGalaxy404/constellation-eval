@@ -227,6 +227,12 @@ class ExchangeRecord:
             raise TypeError(f"exchange_index must be an int, got {type(self.exchange_index).__name__}")
         if self.exchange_index < 0:
             raise ValueError(f"exchange_index must be >= 0, got {self.exchange_index}")
+        for field_name in ("action_summary", "result_summary", "worker_prose"):
+            val = getattr(self, field_name)
+            if not isinstance(val, str):
+                raise TypeError(f"{field_name} must be a str, got {type(val).__name__}")
+        if self.artifact_diff is not None and not isinstance(self.artifact_diff, str):
+            raise TypeError(f"artifact_diff must be a str or None, got {type(self.artifact_diff).__name__}")
         if not isinstance(self.is_quiescent, bool):
             raise TypeError(f"is_quiescent must be a bool, got {type(self.is_quiescent).__name__}")
 
@@ -253,11 +259,15 @@ class QuiescentColdCritic:
         prefilter_fn: Callable[[ExchangeRecord], str | None] | None = None,
         artifact_glossary: dict[str, str] | None = None,
     ) -> None:
+        if isinstance(arm_at, bool) or not isinstance(arm_at, int):
+            raise TypeError(f"arm_at must be an int, got {type(arm_at).__name__}")
+        if isinstance(hard_ceiling, bool) or not isinstance(hard_ceiling, int):
+            raise TypeError(f"hard_ceiling must be an int, got {type(hard_ceiling).__name__}")
         if arm_at < 1 or hard_ceiling < arm_at:
             raise ValueError(f"Require 1 <= arm_at <= hard_ceiling; got arm_at={arm_at}, hard_ceiling={hard_ceiling}")
         self.immutable_invariant_ledger: tuple[str, ...] = tuple(str(x) for x in invariant_ledger)
-        self.arm_at = int(arm_at)
-        self.hard_ceiling = int(hard_ceiling)
+        self.arm_at = arm_at
+        self.hard_ceiling = hard_ceiling
         self._prefilter_fn = prefilter_fn
         self.artifact_glossary: dict[str, str] = (
             {str(k): str(v) for k, v in sorted(artifact_glossary.items())}
