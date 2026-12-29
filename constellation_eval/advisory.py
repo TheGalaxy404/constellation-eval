@@ -42,6 +42,19 @@ _CLOUD_OPENAI_PREFIXES = (
     "openai/chatgpt",
 )
 
+_LOCAL_TRANSPORT_PREFIXES = (
+    "ollama/",
+    "lmstudio/",
+    "local/",
+)
+
+_LOCAL_QUANT_MARKERS = (
+    "gguf",
+    "-qat",
+    "q4_k",
+    "q8_0",
+)
+
 _LEGACY_GEMINI4_IDS = frozenset(
     {
         "google/gemini-4-carbon",
@@ -66,6 +79,22 @@ def normalize_model_key(model_id: str) -> str:
     return str(model_id or "").strip().lower()
 
 
+def _explicit_deployment_hint(target: str) -> str | None:
+    """Return explicit 'local' or 'cloud' implied by a provider/transport prefix, or None if unprefixed."""
+    if "/" not in target:
+        return None
+    if any(target.startswith(pref) for pref in _CLOUD_OPENAI_PREFIXES):
+        return "cloud"
+    if target.startswith("openai/") or target.startswith(_LOCAL_TRANSPORT_PREFIXES):
+        return "local"
+    if any(target.startswith(pref) for pref in _CLOUD_PREFIXES):
+        # Allow LM Studio / HuggingFace local quantized slugs (e.g., "google/gemma-4-26b-a4b-qat")
+        if any(tok in target for tok in _LOCAL_QUANT_MARKERS):
+            return "local"
+        return "cloud"
+    return None
+
+
 def classify_model_deployment(model_id: str, profile: dict[str, Any] | None = None) -> str:
     """Classify a model identifier as 'local', 'cloud', or 'unknown' without guessing parameters."""
     if profile and profile.get("deployment") in ("local", "cloud"):
@@ -73,13 +102,15 @@ def classify_model_deployment(model_id: str, profile: dict[str, Any] | None = No
     key = normalize_model_key(model_id)
     if not key:
         return "unknown"
-    if any(key.startswith(pref) for pref in _CLOUD_PREFIXES):
-        return "cloud"
     if any(key.startswith(pref) for pref in _CLOUD_OPENAI_PREFIXES):
         return "cloud"
-    if "gpt-oss" in key or key.startswith(("openai/", "ollama/", "lmstudio/", "local/")):
+    if key.startswith("openai/") or key.startswith(_LOCAL_TRANSPORT_PREFIXES):
         return "local"
-    if any(tok in key for tok in ("gguf", "-qat", "q4_k", "q8_0", "instruct", "distill", "thinking")):
+    if any(tok in key for tok in _LOCAL_QUANT_MARKERS):
+        return "local"
+    if any(key.startswith(pref) for pref in _CLOUD_PREFIXES):
+        return "cloud"
+    if "gpt-oss" in key or any(tok in key for tok in ("instruct", "distill", "thinking")):
         return "local"
     return "unknown"
 
@@ -88,33 +119,47 @@ def lookup_model_profile(
     model_id: str,
     profiles: dict[str, Any] | None = None,
 ) -> tuple[str | None, dict[str, Any] | None]:
-    """Exact/prefix-normalized lookup against empirical_profiles.json (zero fuzzy guessing)."""
+    """Exact/prefix-normalized lookup against empirical_profiles.json (zero fuzzy/cross-provider guessing)."""
     data = profiles if profiles is not None else load_empirical_profiles()
     models: dict[str, dict[str, Any]] = dict(data.get("models") or {})
     target = normalize_model_key(model_id)
     if not target:
         return None, None
+    explicit_dep = _explicit_deployment_hint(target)
 
     # 1. Exact canonical match
     for cid, prof in models.items():
         if cid.lower() == target:
             return cid, prof
 
-    # 2. Match without leading openai/ provider prefix (e.g., "deepseek-r1-distill-qwen-14b", "google/gemma-4-26b-a4b-qat")
+    # 2. Match without leading openai/ provider prefix when deployment does not conflict
+    #    (e.g., "deepseek-r1-distill-qwen-14b", "google/gemma-4-26b-a4b-qat" -> "openai/...",
+    #    while refusing cross-provider aliases like "openai/google/gemma-4-31b-it" -> cloud)
     stripped_target = target.removeprefix("openai/")
     for cid, prof in models.items():
         cid_l = cid.lower()
-        if cid_l.removeprefix("openai/") == stripped_target:
-            return cid, prof
+        if cid_l.removeprefix("openai/") != stripped_target:
+            continue
+        prof_dep = str(prof.get("deployment") or "")
+        if explicit_dep is not None and prof_dep and prof_dep != explicit_dep:
+            continue
+        return cid, prof
 
-    # 3. Unique basename match (e.g., "gemini-3.8-flash", "gemma-4-26b-a4b-qat")
-    base_hits: list[tuple[str, dict[str, Any]]] = []
-    target_base = target.rsplit("/", 1)[-1]
-    for cid, prof in models.items():
-        if cid.lower().rsplit("/", 1)[-1] == target_base:
+    # 3. Unique basename match ONLY for unprefixed names (e.g., "gemini-3.8-flash",
+    #    "gemma-4-26b-a4b-qat") or local-transport prefixes matching local profiles
+    #    (never map local "openai/<name>" to a cloud profile or cloud "<vendor>/<name>" to local).
+    if ("/" not in target) or (explicit_dep == "local"):
+        base_hits: list[tuple[str, dict[str, Any]]] = []
+        target_base = target.rsplit("/", 1)[-1]
+        for cid, prof in models.items():
+            if cid.lower().rsplit("/", 1)[-1] != target_base:
+                continue
+            prof_dep = str(prof.get("deployment") or "")
+            if explicit_dep is not None and prof_dep and prof_dep != explicit_dep:
+                continue
             base_hits.append((cid, prof))
-    if len(base_hits) == 1:
-        return base_hits[0]
+        if len(base_hits) == 1:
+            return base_hits[0]
 
     return None, None
 
@@ -151,8 +196,11 @@ def check_co_residency_vram(
 
     same_model = (
         (w_cid is not None and c_cid is not None and w_cid == c_cid)
-        or normalize_model_key(worker_model).removeprefix("openai/")
-        == normalize_model_key(critic_model).removeprefix("openai/")
+        or (
+            w_dep == c_dep
+            and normalize_model_key(worker_model).removeprefix("openai/")
+            == normalize_model_key(critic_model).removeprefix("openai/")
+        )
     )
     if same_model:
         return {

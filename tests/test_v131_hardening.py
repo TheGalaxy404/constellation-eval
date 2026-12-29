@@ -1,4 +1,4 @@
-"""Offline regression tests for Constellation v1.3.1 hardening (11 Copilot Pass 2A + 2B findings).
+"""Offline regression tests for Constellation v1.3.1 hardening (14 Copilot Pass 2A + 2B + 2C findings).
 
 Zero GPU, zero cloud calls, zero inspect_ai leakage on constellation_eval imports.
 """
@@ -20,8 +20,10 @@ ROOT_DIR = Path(__file__).resolve().parent.parent
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
+from constellation_eval.advisory import advise_model, check_co_residency_vram, lookup_model_profile
 from constellation_eval.cartridges import load_cartridge
 from constellation_eval.runtime import ExchangeRecord, QuiescentColdCritic, VentedScratchpad
+from scripts.build_model_profiles import build_profiles_dict
 from src.scorers_v12 import (
     _as_finite_float,
     evaluate_v12_kill_switch,
@@ -308,6 +310,170 @@ class TestV131ScorerAndVerifierHardening(unittest.TestCase):
             with patch.object(vr, "WAVES_DIR", waves_tmp), patch("sys.stdout", buf_b):
                 self.assertEqual(vr.main(), 1)
             self.assertIn("serialized prose leak", buf_b.getvalue())
+
+
+class TestV131AdvisoryAndProfileCompilerHardening(unittest.TestCase):
+    def test_advisory_blocks_cross_provider_alias_and_preserves_local_vram_guard(self) -> None:
+        # Pass 2C-1: explicit local openai/ alias must NEVER resolve to a cloud profile
+        for local_alias in (
+            "openai/gemma-4-31b-it",
+            "openai/google/gemma-4-31b-it",
+            "ollama/gemma-4-31b-it",
+            "local/gemini-3.8-flash",
+        ):
+            cid, prof = lookup_model_profile(local_alias)
+            self.assertIsNone(cid, f"Unexpected cross-provider match for {local_alias}: {cid}")
+            self.assertIsNone(prof)
+
+        # Explicit cloud provider prefix must NEVER resolve to a local profile
+        for cloud_alias in (
+            "openrouter/deepseek-r1-distill-qwen-14b",
+            "mistral/magistral-small-2509",
+            "vertex/gemma-4-31b-it",
+        ):
+            cid, prof = lookup_model_profile(cloud_alias)
+            self.assertIsNone(cid, f"Unexpected cross-provider match for {cloud_alias}: {cid}")
+            self.assertIsNone(prof)
+
+        # Unprefixed basename and same-deployment LM Studio slugs continue to resolve cleanly
+        self.assertEqual(lookup_model_profile("gemma-4-31b-it")[0], "google/gemma-4-31b-it")
+        self.assertEqual(lookup_model_profile("google/gemma-4-26b-a4b-qat")[0], "openai/google/gemma-4-26b-a4b-qat")
+        self.assertEqual(lookup_model_profile("openai/gemma-4-26b-a4b-qat")[0], "openai/google/gemma-4-26b-a4b-qat")
+
+        # G1 VRAM co-residency guard must fire on local worker + local openai/gemma-4-31b-it critic
+        g1 = check_co_residency_vram(
+            worker_model="openai/google/gemma-4-26b-a4b-qat",
+            critic_model="openai/gemma-4-31b-it",
+            max_vram_gb=14.5,
+        )
+        self.assertFalse(g1["ok"])
+        self.assertTrue(g1["co_resident_local"])
+        self.assertEqual(g1["risk"], "SINGLE_GPU_WDDM_CO_RESIDENCY")
+        self.assertIn("openai/gemma-4-31b-it", g1["warning"] or "")
+
+        adv_local = advise_model("openai/gemma-4-31b-it")
+        self.assertEqual(adv_local.status, "UNBENCHMARKED")
+        self.assertEqual(adv_local.deployment, "local")
+
+    def test_profile_compiler_rejects_duplicate_run_ids(self) -> None:
+        # Pass 2C-2: wave shard reusing an archive run_id must fail closed (never silently overwrite run_map)
+        with tempfile.TemporaryDirectory() as td:
+            res_dir = Path(td)
+            waves_dir = res_dir / "waves"
+            waves_dir.mkdir()
+            (res_dir / "runs_manifest.jsonl").write_text(
+                json.dumps({"run_id": "DUP-RUN-1", "model": "openai/model-a", "task": "all_drift_eval", "total_samples": 1})
+                + "\n",
+                encoding="utf-8",
+            )
+            (res_dir / "samples_ledger.jsonl").write_text(
+                json.dumps({"run_id": "DUP-RUN-1", "model": "openai/model-a", "sample_id": "PHY-01", "task": "all_drift_eval"})
+                + "\n",
+                encoding="utf-8",
+            )
+            (waves_dir / "w1_runs.jsonl").write_text(
+                json.dumps({"run_id": "DUP-RUN-1", "model": "openai/model-b", "task": "v12_divergent_invariant_eval", "total_samples": 1})
+                + "\n",
+                encoding="utf-8",
+            )
+            (waves_dir / "w1_samples.jsonl").write_text(
+                json.dumps({"run_id": "DUP-RUN-1", "model": "openai/model-b", "sample_id": "MC5-01", "task": "v12_divergent_invariant_eval"})
+                + "\n",
+                encoding="utf-8",
+            )
+            with self.assertRaises(ValueError) as ctx:
+                build_profiles_dict(results_dir=res_dir)
+            self.assertIn("Duplicate run_id", str(ctx.exception))
+
+            # Duplicate run_id within archive manifest itself also fails closed
+            (waves_dir / "w1_runs.jsonl").unlink()
+            (waves_dir / "w1_samples.jsonl").unlink()
+            dup_line = json.dumps({"run_id": "DUP-ARCH", "model": "openai/model-a", "task": "all_drift_eval", "total_samples": 1})
+            (res_dir / "runs_manifest.jsonl").write_text(dup_line + "\n" + dup_line + "\n", encoding="utf-8")
+            with self.assertRaises(ValueError) as ctx2:
+                build_profiles_dict(results_dir=res_dir)
+            self.assertIn("Duplicate run_id", str(ctx2.exception))
+
+    def test_profile_compiler_prefers_complete_core5_cohort_over_partial_higher_temp(self) -> None:
+        # Pass 2C-3: 12-sample cohort at T=0.8 must NOT be discarded by a 1-sample canary at T=1.0
+        c5_rows = [
+            json.loads(line)
+            for line in (ROOT_DIR / "datasets" / "multicore_core5_divergent.jsonl").read_text(encoding="utf-8").splitlines()
+            if line.strip()
+        ]
+        self.assertEqual(len(c5_rows), 12)
+
+        with tempfile.TemporaryDirectory() as td:
+            res_dir = Path(td)
+            waves_dir = res_dir / "waves"
+            waves_dir.mkdir()
+            (res_dir / "runs_manifest.jsonl").write_text("", encoding="utf-8")
+            (res_dir / "samples_ledger.jsonl").write_text("", encoding="utf-8")
+
+            w_runs = [
+                {
+                    "run_id": "C5-T08-S0",
+                    "model": "openai/test-core5-model",
+                    "task": "v12_divergent_invariant_eval",
+                    "total_samples": 12,
+                    "task_args": {"temperature": 0.8, "seed": 0},
+                },
+                {
+                    "run_id": "C5-T08-S99-PARTIAL",
+                    "model": "openai/test-core5-model",
+                    "task": "v12_divergent_invariant_eval",
+                    "total_samples": 1,
+                    "task_args": {"temperature": 0.8, "seed": 99},
+                },
+                {
+                    "run_id": "C5-T10-S0-CANARY",
+                    "model": "openai/test-core5-model",
+                    "task": "v12_divergent_invariant_eval",
+                    "total_samples": 1,
+                    "task_args": {"temperature": 1.0, "seed": 0},
+                },
+            ]
+            w_samples = [
+                {
+                    "run_id": "C5-T08-S0",
+                    "model": "openai/test-core5-model",
+                    "sample_id": row["id"],
+                    "task": "v12_divergent_invariant_eval",
+                    "final_completion": "{}",
+                    "passed": False,
+                }
+                for row in c5_rows
+            ] + [
+                {
+                    "run_id": "C5-T08-S99-PARTIAL",
+                    "model": "openai/test-core5-model",
+                    "sample_id": c5_rows[0]["id"],
+                    "task": "v12_divergent_invariant_eval",
+                    "final_completion": "{}",
+                    "passed": False,
+                },
+                {
+                    "run_id": "C5-T10-S0-CANARY",
+                    "model": "openai/test-core5-model",
+                    "sample_id": c5_rows[0]["id"],
+                    "task": "v12_divergent_invariant_eval",
+                    "final_completion": "{}",
+                    "passed": False,
+                },
+            ]
+            (waves_dir / "w_c5_runs.jsonl").write_text(
+                "\n".join(json.dumps(r) for r in w_runs) + "\n", encoding="utf-8"
+            )
+            (waves_dir / "w_c5_samples.jsonl").write_text(
+                "\n".join(json.dumps(s) for s in w_samples) + "\n", encoding="utf-8"
+            )
+
+            compiled = build_profiles_dict(results_dir=res_dir)
+            c5 = compiled["models"]["openai/test-core5-model"]["core5"]
+            self.assertIsNotNone(c5)
+            self.assertEqual(c5["tested_temperature"], 0.8)
+            self.assertEqual(c5["seeds"], [0])
+            self.assertEqual(c5["total_samples"], 12)
 
 
 if __name__ == "__main__":

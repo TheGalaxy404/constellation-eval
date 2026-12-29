@@ -260,9 +260,14 @@ def build_profiles_dict(results_dir: Path = RESULTS_DIR, datasets_dir: Path = DA
     samples = _load_jsonl(results_dir / "samples_ledger.jsonl")
     run_map: dict[str, dict[str, Any]] = {}
     for r in runs:
+        rid = str(r["run_id"])
+        if rid in run_map:
+            raise ValueError(
+                f"Duplicate run_id {rid!r} in runs_manifest.jsonl (already loaded from {run_map[rid]['_origin']})"
+            )
         r_copy = dict(r)
         r_copy["_origin"] = "archive"
-        run_map[r["run_id"]] = r_copy
+        run_map[rid] = r_copy
 
     all_runs: list[dict[str, Any]] = list(run_map.values())
     all_samples: list[dict[str, Any]] = list(samples)
@@ -274,9 +279,14 @@ def build_profiles_dict(results_dir: Path = RESULTS_DIR, datasets_dir: Path = DA
             w_runs = _load_jsonl(wf)
             w_samples = _load_jsonl(sf) if sf.is_file() else []
             for r in w_runs:
+                rid = str(r["run_id"])
+                if rid in run_map:
+                    raise ValueError(
+                        f"Duplicate run_id {rid!r} in {wf.name} (already loaded from {run_map[rid]['_origin']})"
+                    )
                 r_copy = dict(r)
                 r_copy["_origin"] = wf.name
-                run_map[r["run_id"]] = r_copy
+                run_map[rid] = r_copy
                 all_runs.append(r_copy)
             all_samples.extend(w_samples)
 
@@ -425,10 +435,20 @@ def build_profiles_dict(results_dir: Path = RESULTS_DIR, datasets_dir: Path = DA
                     leg_c5_t0.append(s)
 
         core5_block: dict[str, Any] | None = None
-        if v12_c5_by_seed:
-            temps = sorted({t for t, _sd in v12_c5_by_seed})
-            chosen_temp = temps[-1]
-            seed_keys = sorted(sd for t, sd in v12_c5_by_seed if t == chosen_temp)
+        expected_c5_size = len(c5_meta) if c5_meta else 12
+        complete_v12_by_temp: dict[float, list[int]] = defaultdict(list)
+        for (t, sd), xs in v12_c5_by_seed.items():
+            unique_ids = {str(s.get("sample_id")) for s in xs}
+            if len(xs) == expected_c5_size and len(unique_ids) == expected_c5_size:
+                complete_v12_by_temp[t].append(sd)
+
+        if complete_v12_by_temp:
+            # Prefer temperatures with complete 12-item cohorts (more complete seeds, then higher T)
+            chosen_temp = max(
+                complete_v12_by_temp.keys(),
+                key=lambda t: (len(complete_v12_by_temp[t]), t),
+            )
+            seed_keys = sorted(complete_v12_by_temp[chosen_temp])
             seed_passed: list[int] = []
             seed_totals: list[int] = []
             total_math = total_div2 = total_ks = total_rescues = total_n = total_p = 0
