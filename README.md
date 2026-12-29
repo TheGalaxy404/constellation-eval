@@ -86,7 +86,7 @@ python -B -m constellation_eval advise deepseek-r1-distill-qwen-14b --critic-mod
 # Note: Inspect AI uses the `openai/` prefix to route local OpenAI-compatible LM Studio endpoints.
 python -B -m constellation_eval run --suite smoke --backend external --dry-run
 python -B -m constellation_eval run --suite v12_core0 --backend lms --model openai/qwen3-30b-a3b-thinking-2507 --gpu-offload 0.70 --local-context-length 16384 --local-max-tokens 12288 --dry-run
-python -B -m constellation_eval run --suite v12_core0 --backend external --model openai/magistral-small-2509 --recommended --dry-run
+python -B -m constellation_eval run --suite v12_core0 --backend lms --gpu-offload 0.80 --model openai/magistral-small-2509 --recommended --dry-run
 python -B -m constellation_eval run --suite core6_v121 --backend external --model google/gemini-3.8-flash --dry-run
 python -B -m constellation_eval run --suite v12_shootout --backend external --model google/gemini-4-hydrogen --dry-run
 python -B -m constellation_eval run --suite pack --backend lms -T pack_dir=packs/example_thermal_ops --dry-run

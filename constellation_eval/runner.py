@@ -458,6 +458,202 @@ class RunSummary:
     log_paths: list[Path] = field(default_factory=list)
 
 
+def _task_arg_value(task_args: tuple[str, ...], key: str) -> str | None:
+    target = key.strip()
+    for raw in task_args:
+        if "=" in raw:
+            k, v = raw.split("=", 1)
+            if k.strip() == target:
+                return v.strip()
+    return None
+
+
+def _strip_task_arg_keys(task_args: tuple[str, ...], keys: set[str]) -> tuple[str, ...]:
+    out: list[str] = []
+    for raw in task_args:
+        if "=" in raw and raw.split("=", 1)[0].strip() in keys:
+            continue
+        out.append(raw)
+    return tuple(out)
+
+
+def apply_stack_config_to_chunks(
+    chunks: list[ChunkSpec],
+    suite: str,
+    stack_config: HarnessStackConfig | None,
+    explicit_flags: set[str] | frozenset[str] | None = None,
+) -> list[ChunkSpec]:
+    """Deterministically apply explicit HarnessStackConfig toggles onto ChunkSpecs (shared by --dry-run and execute_suite)."""
+    if stack_config is None:
+        return list(chunks)
+
+    suite_key = suite.lower().strip()
+    active = (
+        set(explicit_flags)
+        if explicit_flags is not None
+        else {"preamble", "verdict_json", "trailing_json_fallback", "cold_critic"}
+    )
+    out: list[ChunkSpec] = list(chunks)
+
+    # 1. verdict_json routing (when explicitly requested): toggle core0/v12_core0 & core5/v12_core5 tasks
+    if "verdict_json" in active:
+        routed: list[ChunkSpec] = []
+        seen_all_drift_modes: set[str] = set()
+        for c in out:
+            if suite_key in ("core0", "v12_core0"):
+                if stack_config.verdict_json and c.task_spec == "src/tasks.py@all_drift_eval":
+                    new_args = _strip_task_arg_keys(c.task_args, {"grounding"})
+                    routed.append(
+                        ChunkSpec(
+                            label=c.label.replace("CORE0-", "V12-CORE0-", 1),
+                            task_spec="src/tasks.py@v12_dual_channel_core0_eval",
+                            task_args=new_args,
+                            context_length=c.context_length,
+                            max_tokens=c.max_tokens,
+                            thinking_enabled=c.thinking_enabled,
+                        )
+                    )
+                    continue
+                if (not stack_config.verdict_json) and c.task_spec == "src/tasks.py@v12_dual_channel_core0_eval":
+                    smode = (_task_arg_value(c.task_args, "solver_mode") or "baseline").lower()
+                    if smode in seen_all_drift_modes:
+                        continue
+                    seen_all_drift_modes.add(smode)
+                    arm_tag = "ARMB-EVIDENTIARY" if smode == "evidentiary" else "ARMA-BASELINE"
+                    base_args = _strip_task_arg_keys(c.task_args, {"slice_start", "slice_end"})
+                    new_args = merge_task_args(base_args, (f"solver_mode={smode}", "grounding=none"))
+                    routed.append(
+                        ChunkSpec(
+                            label=f"CORE0-{arm_tag}",
+                            task_spec="src/tasks.py@all_drift_eval",
+                            task_args=new_args,
+                            context_length=min(c.context_length, 8192),
+                            max_tokens=min(c.max_tokens, 6144),
+                            thinking_enabled=c.thinking_enabled,
+                        )
+                    )
+                    continue
+            if suite_key in ("core5", "v12_core5"):
+                if stack_config.verdict_json and c.task_spec == "src/tasks.py@divergent_invariant_eval":
+                    routed.append(
+                        ChunkSpec(
+                            label=c.label.replace("CORE5-", "V12-CORE5-", 1),
+                            task_spec="src/tasks.py@v12_divergent_invariant_eval",
+                            task_args=c.task_args,
+                            context_length=c.context_length,
+                            max_tokens=c.max_tokens,
+                            thinking_enabled=c.thinking_enabled,
+                        )
+                    )
+                    continue
+                if (not stack_config.verdict_json) and c.task_spec == "src/tasks.py@v12_divergent_invariant_eval":
+                    routed.append(
+                        ChunkSpec(
+                            label=c.label.replace("V12-CORE5-", "CORE5-", 1),
+                            task_spec="src/tasks.py@divergent_invariant_eval",
+                            task_args=_strip_task_arg_keys(c.task_args, {"allow_trailing_json_fallback"}),
+                            context_length=c.context_length,
+                            max_tokens=c.max_tokens,
+                            thinking_enabled=c.thinking_enabled,
+                        )
+                    )
+                    continue
+            routed.append(c)
+        out = routed
+
+    # 2. preamble filtering / override (when --preamble or --recommended is active)
+    if "preamble" in active:
+        want_mode = "evidentiary" if stack_config.preamble else "baseline"
+        if suite_key in ("core0", "v12_core0"):
+            filtered = [
+                c for c in out if (_task_arg_value(c.task_args, "solver_mode") or "").lower() == want_mode
+            ]
+            if filtered:
+                out = filtered
+        elif suite_key == "pack":
+            out = [
+                ChunkSpec(
+                    label=c.label,
+                    task_spec=c.task_spec,
+                    task_args=merge_task_args(c.task_args, (f"solver_mode={want_mode}",)),
+                    context_length=c.context_length,
+                    max_tokens=c.max_tokens,
+                    thinking_enabled=c.thinking_enabled,
+                )
+                for c in out
+            ]
+        elif suite_key == "v12_smoke":
+            updated: list[ChunkSpec] = []
+            for c in out:
+                if c.task_spec == "src/tasks.py@v12_dual_channel_core0_eval":
+                    updated.append(
+                        ChunkSpec(
+                            label=c.label,
+                            task_spec=c.task_spec,
+                            task_args=merge_task_args(c.task_args, (f"solver_mode={want_mode}",)),
+                            context_length=c.context_length,
+                            max_tokens=c.max_tokens,
+                            thinking_enabled=c.thinking_enabled,
+                        )
+                    )
+                else:
+                    updated.append(c)
+            out = updated
+
+    # 3. cold_critic filtering / override (when --cold-critic on|off is explicitly active)
+    if "cold_critic" in active:
+        want_c6 = "governed" if stack_config.cold_critic else "passthrough"
+        if suite_key in ("core6", "core6_v121"):
+            filtered = [
+                c for c in out if (_task_arg_value(c.task_args, "mode") or "").lower() == want_c6
+            ]
+            if filtered:
+                out = filtered
+        elif suite_key == "v12_smoke":
+            updated = []
+            for c in out:
+                if c.task_spec == "src/tasks.py@quiescent_critic_loop_eval":
+                    updated.append(
+                        ChunkSpec(
+                            label=c.label,
+                            task_spec=c.task_spec,
+                            task_args=merge_task_args(c.task_args, (f"mode={want_c6}",)),
+                            context_length=c.context_length,
+                            max_tokens=c.max_tokens,
+                            thinking_enabled=c.thinking_enabled,
+                        )
+                    )
+                else:
+                    updated.append(c)
+            out = updated
+
+    # 4. trailing_json_fallback override on v1.2 Core 5 & Core 6 tasks
+    if "trailing_json_fallback" in active or (not stack_config.trailing_json_fallback):
+        fb_val = "true" if stack_config.trailing_json_fallback else "false"
+        if fb_val == "false" or "trailing_json_fallback" in active:
+            updated = []
+            for c in out:
+                if c.task_spec in (
+                    "src/tasks.py@v12_divergent_invariant_eval",
+                    "src/tasks.py@quiescent_critic_loop_eval",
+                ):
+                    updated.append(
+                        ChunkSpec(
+                            label=c.label,
+                            task_spec=c.task_spec,
+                            task_args=merge_task_args(c.task_args, (f"allow_trailing_json_fallback={fb_val}",)),
+                            context_length=c.context_length,
+                            max_tokens=c.max_tokens,
+                            thinking_enabled=c.thinking_enabled,
+                        )
+                    )
+                else:
+                    updated.append(c)
+            out = updated
+
+    return out
+
+
 def execute_suite(
     suite: str,
     model: str,
@@ -475,6 +671,7 @@ def execute_suite(
     cloud_thinking_floor: int = CLOUD_THINKING_TOKEN_FLOOR,
     local_thinking_floor: int | None = None,
     stack_config: HarnessStackConfig | None = None,
+    explicit_stack_flags: set[str] | frozenset[str] | None = None,
     dry_run: bool = False,
     exec_fn: Any = None,
 ) -> RunSummary:
@@ -514,7 +711,12 @@ def execute_suite(
             model_id=model,
         )
         adv_session.evaluate_advisory()
-    chunks = build_suite_chunks(suite, backend_name=backend.name)
+    chunks = apply_stack_config_to_chunks(
+        build_suite_chunks(suite, backend_name=backend.name),
+        suite=suite,
+        stack_config=stack_config,
+        explicit_flags=explicit_stack_flags,
+    )
     pack_hashes: dict[str, str] | None = None
     if suite.lower().strip() == "pack":
         pack_dir_val = "packs/example_thermal_ops"

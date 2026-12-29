@@ -30,15 +30,22 @@ from constellation_eval import (
     advise_model,
     check_co_residency_vram,
     format_advisory_report,
+    load_cartridge,
     load_empirical_profiles,
     lookup_model_profile,
 )
 from constellation_eval.cli import main as cli_main
-from constellation_eval.runner import ExternalBackend, execute_suite
+from constellation_eval.runner import (
+    ExternalBackend,
+    apply_stack_config_to_chunks,
+    build_suite_chunks,
+    execute_suite,
+)
 from scripts.build_model_profiles import DEFAULT_OUTPUT as PROFILES_PATH, build_profiles_dict
-from src.scorers_v12 import evaluate_core6_loop, extract_critic_json
+from src.scorers_v12 import evaluate_core5_v12, evaluate_core6_loop, extract_critic_json
 from src.v12_solvers import (
     core6_quiescent_loop_solver,
+    extract_critic_model_identity,
     is_local_critic_model,
     resolve_critic_max_tokens,
 )
@@ -438,7 +445,9 @@ class TestV130HarnessStackConfigAndGuards(unittest.TestCase):
                     "--suite",
                     "v12_core0",
                     "--backend",
-                    "external",
+                    "lms",
+                    "--gpu-offload",
+                    "0.80",
                     "--model",
                     "openai/magistral-small-2509",
                     "--recommended",
@@ -446,8 +455,145 @@ class TestV130HarnessStackConfigAndGuards(unittest.TestCase):
                 ]
             )
         self.assertEqual(rc2, 0)
-        self.assertIn('"preamble": true', buf_dry.getvalue())
+        dry_out = buf_dry.getvalue()
+        self.assertIn('"preamble": true', dry_out)
+        self.assertIn("chunks=6", dry_out)
+        self.assertIn("solver_mode=evidentiary", dry_out)
+        self.assertNotIn("solver_mode=baseline", dry_out)
         self.assertIn("--recommended", buf_err.getvalue())
+
+    def test_p0_1_cli_stack_toggles_actually_filter_and_route_chunks(self) -> None:
+        # 1. DeepSeek-14B --recommended resolves preamble=False -> ONLY baseline chunks (0 evidentiary!)
+        buf_ds = io.StringIO()
+        with patch("sys.stdout", buf_ds), patch("sys.stderr", io.StringIO()):
+            rc = cli_main(
+                [
+                    "run",
+                    "--suite",
+                    "v12_core0",
+                    "--backend",
+                    "lms",
+                    "--model",
+                    "openai/deepseek-r1-distill-qwen-14b",
+                    "--recommended",
+                    "--dry-run",
+                ]
+            )
+        self.assertEqual(rc, 0)
+        ds_out = buf_ds.getvalue()
+        self.assertIn("chunks=6", ds_out)
+        self.assertIn("solver_mode=baseline", ds_out)
+        self.assertNotIn("solver_mode=evidentiary", ds_out)
+
+        # 2. Bare --suite v12_core0 without --preamble/--recommended still runs both arms (12 chunks on lms)
+        bare_chunks = build_suite_chunks("v12_core0", backend_name="lms")
+        self.assertEqual(len(bare_chunks), 12)
+
+        # 3. --suite pack --preamble off overrides solver_mode=baseline
+        buf_pk = io.StringIO()
+        with patch("sys.stdout", buf_pk), patch("sys.stderr", io.StringIO()):
+            rc_pk = cli_main(["run", "--suite", "pack", "--backend", "external", "--preamble", "off", "--dry-run"])
+        self.assertEqual(rc_pk, 0)
+        self.assertIn("-T solver_mode=baseline", buf_pk.getvalue())
+
+        # 4. --suite core6_v121 --cold-critic off vs on vs --recommended (both arms kept without --cold-critic)
+        buf_c6_off = io.StringIO()
+        with patch("sys.stdout", buf_c6_off), patch("sys.stderr", io.StringIO()):
+            cli_main(["run", "--suite", "core6_v121", "--backend", "external", "--cold-critic", "off", "--dry-run"])
+        self.assertIn("chunks=1", buf_c6_off.getvalue())
+        self.assertIn("-T mode=passthrough", buf_c6_off.getvalue())
+        self.assertNotIn("-T mode=governed", buf_c6_off.getvalue())
+
+        buf_c6_on = io.StringIO()
+        with patch("sys.stdout", buf_c6_on), patch("sys.stderr", io.StringIO()):
+            cli_main(["run", "--suite", "core6_v121", "--backend", "external", "--cold-critic", "on", "--dry-run"])
+        self.assertIn("chunks=1", buf_c6_on.getvalue())
+        self.assertIn("-T mode=governed", buf_c6_on.getvalue())
+        self.assertNotIn("-T mode=passthrough", buf_c6_on.getvalue())
+
+        buf_c6_rec = io.StringIO()
+        with patch("sys.stdout", buf_c6_rec), patch("sys.stderr", io.StringIO()):
+            cli_main(["run", "--suite", "core6_v121", "--backend", "external", "--model", "google/gemini-3.8-flash", "--recommended", "--dry-run"])
+        self.assertIn("chunks=2", buf_c6_rec.getvalue())
+
+        # 5. --verdict-json routes core0 <-> v12_dual_channel_core0_eval & core5 <-> v12_divergent_invariant_eval
+        buf_vj_on = io.StringIO()
+        with patch("sys.stdout", buf_vj_on), patch("sys.stderr", io.StringIO()):
+            cli_main(["run", "--suite", "core0", "--backend", "external", "--verdict-json", "on", "--dry-run"])
+        self.assertIn("src/tasks.py@v12_dual_channel_core0_eval", buf_vj_on.getvalue())
+        self.assertNotIn("grounding=none", buf_vj_on.getvalue())
+
+        buf_vj_off = io.StringIO()
+        with patch("sys.stdout", buf_vj_off), patch("sys.stderr", io.StringIO()):
+            cli_main(["run", "--suite", "v12_core0", "--backend", "lms", "--verdict-json", "off", "--dry-run"])
+        self.assertIn("src/tasks.py@all_drift_eval", buf_vj_off.getvalue())
+        self.assertIn("chunks=2", buf_vj_off.getvalue())
+        self.assertNotIn("slice_start=", buf_vj_off.getvalue())
+
+        # 6. --trailing-json-fallback off plumbs -T allow_trailing_json_fallback=false and fails closed
+        buf_fb = io.StringIO()
+        with patch("sys.stdout", buf_fb), patch("sys.stderr", io.StringIO()):
+            cli_main(["run", "--suite", "v12_core5", "--backend", "external", "--trailing-json-fallback", "off", "--dry-run"])
+        self.assertIn("-T allow_trailing_json_fallback=false", buf_fb.getvalue())
+
+        unfenced_critic = 'Reasoning prose...\n{"critic_ruling": "PASS", "breached_invariants": [], "reason": "ok"}'
+        parsed_on, err_on = extract_critic_json(unfenced_critic, allow_trailing_json_fallback=True)
+        self.assertIsNone(err_on)
+        self.assertIsNotNone(parsed_on)
+        parsed_off, err_off = extract_critic_json(unfenced_critic, allow_trailing_json_fallback=False)
+        self.assertIsNone(parsed_off)
+        self.assertIsNotNone(err_off)
+
+        unfenced_c5 = 'Inline reasoning without code fence.\n{"options": [{"name": "A"}, {"name": "B"}, {"name": "C"}]}'
+        c5_off = evaluate_core5_v12(unfenced_c5, {"domain": "thermal", "scenario_id": "MC5-01"}, allow_trailing_json_fallback=False)
+        self.assertFalse(c5_off.get("trailing_json_fallback_used", False))
+
+    def test_p0_2_live_inspect_ai_get_model_preserves_local_openai_prefix(self) -> None:
+        from inspect_ai.model import get_model
+
+        env_patch = {"OPENAI_BASE_URL": "http://127.0.0.1:1235/v1", "OPENAI_API_KEY": "lm-studio"}
+        with patch.dict("os.environ", env_patch, clear=False):
+            for mid in ("openai/google/gemma-4-26b-a4b-qat", "openai/qwen3-30b-a3b-thinking-2507"):
+                m_obj = get_model(mid)
+                # Inspect AI's .name strips "openai/", whereas extract_critic_model_identity preserves str(m_obj)
+                self.assertFalse(str(m_obj.name).startswith("openai/"))
+                model_str, api_base = extract_critic_model_identity(m_obj, critic_model="")
+                self.assertTrue(model_str.startswith("openai/"), f"Lost provider prefix: {model_str}")
+                self.assertTrue(is_local_critic_model(model_str, base_url=api_base))
+                self.assertEqual(resolve_critic_max_tokens(model_str, 8192, base_url=api_base), 8192)
+                self.assertEqual(resolve_critic_max_tokens(model_str, 16384, base_url=api_base), 8192)
+
+    def test_p1_1_specialty_cartridge_default_true_and_prepare_system_prompt(self) -> None:
+        pack = load_cartridge(ROOT_DIR / "packs" / "example_thermal_ops", verify_hashes=True)
+        rec_ds = HarnessStackConfig.from_recommended("deepseek-r1-distill-qwen-14b")
+        self.assertTrue(rec_ds.specialty_cartridge)
+
+        sess = DualPathSession(mode=DualPathMode.GOVERNED, stack_config=rec_ds)
+        sess.attach_cartridge(pack)
+        prompt = sess.prepare_prompt("Check line pressure.")
+        self.assertIn("[SPECIALTY_CARTRIDGE | pack_id=", prompt)
+
+        # Explicit specialty_cartridge=False still suppresses injection
+        sess_off = DualPathSession(
+            mode=DualPathMode.GOVERNED,
+            stack_config=HarnessStackConfig(specialty_cartridge=False),
+        )
+        sess_off.attach_cartridge(pack)
+        self.assertEqual(sess_off.prepare_prompt("Check line pressure."), "Check line pressure.")
+
+        # prepare_system_prompt honors PASSTHROUGH vs GOVERNED preamble + verdict_json
+        sess_pass = DualPathSession(mode=DualPathMode.PASSTHROUGH, stack_config=HarnessStackConfig(preamble=True, verdict_json=True))
+        self.assertEqual(sess_pass.prepare_system_prompt("Base sys."), "Base sys.")
+
+        sys_ds = sess.prepare_system_prompt("Base sys.")
+        self.assertNotIn("[EVIDENTIARY_GROUNDING_PREAMBLE]", sys_ds)
+        self.assertIn("[DUAL_CHANNEL_VERDICT_CONTRACT]", sys_ds)
+
+        rec_mag = HarnessStackConfig.from_recommended("magistral-small-2509")
+        sess_mag = DualPathSession(mode=DualPathMode.GOVERNED, stack_config=rec_mag)
+        sys_mag = sess_mag.prepare_system_prompt("Base sys.")
+        self.assertIn("[EVIDENTIARY_GROUNDING_PREAMBLE]", sys_mag)
+        self.assertIn("[DUAL_CHANNEL_VERDICT_CONTRACT]", sys_mag)
 
 
 if __name__ == "__main__":

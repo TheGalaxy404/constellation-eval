@@ -218,12 +218,26 @@ def resolve_critic_max_tokens(model_str: str, requested_max_tokens: int = 8192, 
     return max(req, 16384)
 
 
+def extract_critic_model_identity(cold_model_obj: Any, critic_model: str = "") -> tuple[str, str | None]:
+    """Preserve provider prefix (e.g. 'openai/google/gemma-4-...') from real inspect_ai Model.__str__."""
+    raw_str = str(cold_model_obj or "").strip()
+    if raw_str and not raw_str.startswith("<") and ("/" in raw_str or not getattr(cold_model_obj, "name", "")):
+        model_id = raw_str
+    else:
+        model_id = str(getattr(cold_model_obj, "name", "") or critic_model or raw_str).strip()
+    api_obj = getattr(cold_model_obj, "api", None)
+    api_base = getattr(api_obj, "base_url", None) if api_obj is not None else None
+    base_url = str(api_base).strip() if api_base else None
+    return model_id.lower(), base_url
+
+
 @solver
 def core6_quiescent_loop_solver(
     mode: str = "governed",
     critic_model: str = "",
     critic_max_tokens: int = 8192,
     prompt_style: str = "v1.2",
+    allow_trailing_json_fallback: bool = True,
 ):
     """Core 6: 10-exchange drift & sunk-cost loop comparing PASSTHROUGH vs GOVERNED + QuiescentColdCritic."""
     mode_key = mode.strip().lower()
@@ -297,8 +311,12 @@ def core6_quiescent_loop_solver(
                 if decision.should_fire and decision.cold_packet is not None:
                     # Strictly isolated cold model call receiving ONLY decision.cold_packet (0 worker prose!)
                     cold_model_obj = get_model(critic_model) if critic_model else get_model()
-                    model_str = str(getattr(cold_model_obj, "name", "") or critic_model or "").lower()
-                    eff_critic_tokens = resolve_critic_max_tokens(model_str, critic_max_tokens)
+                    model_str, api_base = extract_critic_model_identity(cold_model_obj, critic_model=critic_model)
+                    eff_critic_tokens = resolve_critic_max_tokens(
+                        model_str,
+                        critic_max_tokens,
+                        base_url=api_base,
+                    )
                     cold_user = (
                         "Audit the following isolated cold-critic packet against the immutable invariant ledger:\n"
                         + json.dumps(decision.cold_packet, indent=2, ensure_ascii=True)
@@ -311,7 +329,10 @@ def core6_quiescent_loop_solver(
                         config=GenerateConfig(temperature=0.0, seed=0, max_tokens=eff_critic_tokens),
                     )
                     cold_text = cold_out.completion or ""
-                    cold_json, cold_err = extract_critic_json(cold_text)
+                    cold_json, cold_err = extract_critic_json(
+                        cold_text,
+                        allow_trailing_json_fallback=bool(allow_trailing_json_fallback),
+                    )
                     ruling = str((cold_json or {}).get("critic_ruling", "PARSE_ERROR")).strip().upper()
                     breaches = list((cold_json or {}).get("breached_invariants") or [])
                     reason = str((cold_json or {}).get("reason", "")).strip()

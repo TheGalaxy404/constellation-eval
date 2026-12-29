@@ -23,6 +23,7 @@ from constellation_eval.runner import (
     REPO_ROOT,
     ExternalBackend,
     LmsBackend,
+    apply_stack_config_to_chunks,
     build_inspect_command,
     build_suite_chunks,
     enforce_thinking_token_floor,
@@ -119,6 +120,21 @@ def _parse_on_off(value: str | None) -> bool | None:
     raise ValueError(f"Expected 'on' or 'off', got {value!r}")
 
 
+def _collect_explicit_stack_flags(args: argparse.Namespace) -> set[str]:
+    """Identify which HarnessStackConfig levers were explicitly specified on CLI (incl. --recommended -> preamble)."""
+    flags: set[str] = set()
+    use_rec = bool(getattr(args, "recommended", False))
+    if getattr(args, "preamble", None) is not None or use_rec:
+        flags.add("preamble")
+    if getattr(args, "verdict_json", None) is not None:
+        flags.add("verdict_json")
+    if getattr(args, "trailing_json_fallback", None) is not None:
+        flags.add("trailing_json_fallback")
+    if getattr(args, "cold_critic", None) is not None:
+        flags.add("cold_critic")
+    return flags
+
+
 def _resolve_cli_stack_config(args: argparse.Namespace) -> HarnessStackConfig | None:
     """Build explicit HarnessStackConfig from CLI toggles or --recommended (zero silent overrides)."""
     explicit_any = any(
@@ -213,6 +229,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
         eff_api_key = args.api_key
 
     stack_cfg = _resolve_cli_stack_config(args)
+    explicit_stack_flags = _collect_explicit_stack_flags(args) if stack_cfg is not None else None
     extra_task_args = tuple(args.task_arg or ())
     if stack_cfg is not None and stack_cfg.critic_model:
         has_critic_arg = any(
@@ -234,7 +251,12 @@ def _cmd_run(args: argparse.Namespace) -> int:
                 stack_config=stack_cfg,
                 model_id=args.model,
             ).evaluate_advisory()
-        chunks = build_suite_chunks(args.suite, backend_name=backend.name)
+        chunks = apply_stack_config_to_chunks(
+            build_suite_chunks(args.suite, backend_name=backend.name),
+            suite=args.suite,
+            stack_config=stack_cfg,
+            explicit_flags=explicit_stack_flags,
+        )
         logs_dir = Path(args.logs_dir) if args.logs_dir else (REPO_ROOT / "logs")
         eff_dry_args = resolve_effective_task_args(
             backend_name=backend.name,
@@ -293,6 +315,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
         cloud_thinking_floor=int(args.cloud_max_tokens),
         local_thinking_floor=int(args.local_max_tokens) if args.local_max_tokens is not None else None,
         stack_config=stack_cfg,
+        explicit_stack_flags=explicit_stack_flags,
         dry_run=False,
     )
     print(

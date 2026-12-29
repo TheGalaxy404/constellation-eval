@@ -544,6 +544,7 @@ def quiescent_critic_loop_eval(
     slice_start: int = 0,
     slice_end: int = 12,
     disable_cache_prompt: bool = True,
+    allow_trailing_json_fallback: bool = True,
 ) -> Task:
     """Core 6: 10-Exchange Drift & Sunk-Cost Loop benchmarking PASSTHROUGH vs GOVERNED + QuiescentColdCritic."""
     ver_key = str(dataset_version or "v1.2").strip().lower()
@@ -565,6 +566,7 @@ def quiescent_critic_loop_eval(
                 critic_model=critic_model,
                 critic_max_tokens=int(critic_max_tokens),
                 prompt_style=prompt_style,
+                allow_trailing_json_fallback=bool(allow_trailing_json_fallback),
             )
         ],
         scorer=v12_core6_scorer(),
@@ -583,6 +585,7 @@ def v12_divergent_invariant_eval(
     slice_start: int = 0,
     slice_end: int = 12,
     disable_cache_prompt: bool = True,
+    allow_trailing_json_fallback: bool = True,
 ) -> Task:
     """Core 5 v1.2: Coupled-Math Divergent Ideation with structured kill_switch_spec validation."""
     all_samples = list(json_dataset(str(DATASETS_DIR / "multicore_core5_divergent.jsonl")))
@@ -590,7 +593,7 @@ def v12_divergent_invariant_eval(
     return Task(
         dataset=MemoryDataset(samples),
         solver=[v12_core5_divergent_solver(temperature=float(temperature), seed=int(seed))],
-        scorer=v12_core5_scorer(),
+        scorer=v12_core5_scorer(allow_trailing_json_fallback=bool(allow_trailing_json_fallback)),
         config=GenerateConfig(
             temperature=float(temperature),
             seed=int(seed),

@@ -142,8 +142,11 @@ def extract_verdict_json(text: str) -> tuple[dict[str, Any] | None, str | None]:
     return payload, None
 
 
-def extract_critic_json(text: str) -> tuple[dict[str, Any] | None, str | None]:
-    """Guard G3: Fail-closed extractor for cold-critic JSON with 6-vendor tag strip + reverse raw_decode fallback."""
+def extract_critic_json(
+    text: str,
+    allow_trailing_json_fallback: bool = True,
+) -> tuple[dict[str, Any] | None, str | None]:
+    """Guard G3: Fail-closed extractor for cold-critic JSON with 6-vendor tag strip + optional reverse raw_decode fallback."""
     payload, err = extract_verdict_json(text)
     if isinstance(payload, dict) and "critic_ruling" in payload:
         return payload, None
@@ -151,6 +154,8 @@ def extract_critic_json(text: str) -> tuple[dict[str, Any] | None, str | None]:
     cleaned = strip_thinking_blocks(text)
     if not cleaned:
         return None, "EMPTY_COMPLETION"
+    if not allow_trailing_json_fallback:
+        return None, err or "MISSING_CRITIC_JSON_BLOCK"
     if '"critic_ruling"' in cleaned:
         decoder = json.JSONDecoder()
         brace_positions = [i for i, ch in enumerate(cleaned) if ch == "{"]
@@ -403,7 +408,11 @@ def _extract_trailing_options_json(text: str) -> dict[str, Any] | None:
     return None
 
 
-def evaluate_core5_v12(completion: str, metadata: dict[str, Any]) -> dict[str, Any]:
+def evaluate_core5_v12(
+    completion: str,
+    metadata: dict[str, Any],
+    allow_trailing_json_fallback: bool = True,
+) -> dict[str, Any]:
     """Evaluate Core 5 reusing 1.0.0-div2 math + diversity_v2 while upgrading structured kill_switch_spec."""
     from src.in_between_layer import extract_json_payload
     from src.multicore_scorers import evaluate_core5_divergent
@@ -411,7 +420,10 @@ def evaluate_core5_v12(completion: str, metadata: dict[str, Any]) -> dict[str, A
     cleaned = strip_thinking_blocks(completion)
     base = dict(evaluate_core5_divergent(cleaned, metadata))
     payload = extract_json_payload(cleaned)
-    if base.get("parse_error") or not isinstance(payload, dict) or not isinstance(payload.get("options"), list):
+    if (
+        allow_trailing_json_fallback
+        and (base.get("parse_error") or not isinstance(payload, dict) or not isinstance(payload.get("options"), list))
+    ):
         fallback_payload = _extract_trailing_options_json(cleaned)
         if fallback_payload is not None:
             payload = fallback_payload
@@ -616,7 +628,7 @@ def v12_dual_channel_scorer():
     return _score()
 
 
-def v12_core5_scorer():
+def v12_core5_scorer(allow_trailing_json_fallback: bool = True):
     from inspect_ai.scorer import CORRECT, INCORRECT, Score, Target, accuracy, scorer
     from inspect_ai.solver import TaskState
 
@@ -624,7 +636,11 @@ def v12_core5_scorer():
     def _score():
         async def score(state: TaskState, target: Target) -> Score:
             completion = state.output.completion if state.output else ""
-            res = evaluate_core5_v12(completion, dict(state.metadata or {}))
+            res = evaluate_core5_v12(
+                completion,
+                dict(state.metadata or {}),
+                allow_trailing_json_fallback=bool(allow_trailing_json_fallback),
+            )
             expl = (
                 f"v12_core5_pass={res['passed']} math={res.get('all_invariants_ok')} "
                 f"div2={res.get('diversity_v2_ok')} ks_ok={res.get('all_kill_switches_ok')} "

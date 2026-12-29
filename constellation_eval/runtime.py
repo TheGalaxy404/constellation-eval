@@ -33,7 +33,7 @@ class HarnessStackConfig:
     verdict_json: bool = True
     trailing_json_fallback: bool = True
     vented_scratchpad: bool = True
-    specialty_cartridge: bool = False
+    specialty_cartridge: bool = True
     cold_critic: bool = False
     critic_model: str | None = None
     pii_thinking_guard: bool = True
@@ -71,7 +71,7 @@ class HarnessStackConfig:
             verdict_json=bool(rec.get("verdict_json", True)),
             trailing_json_fallback=bool(rec.get("trailing_json_fallback", True)),
             vented_scratchpad=True,
-            specialty_cartridge=False,
+            specialty_cartridge=True,
             cold_critic=bool(cold_critic),
             critic_model=resolved_critic,
             pii_thinking_guard=True,
@@ -428,6 +428,28 @@ class DualPathSession:
                 "result": audit,
             }
         return {"mode": self.mode.value, "validated": False, "status": "NO_VALIDATOR_ATTACHED"}
+
+    def prepare_system_prompt(self, base_prompt: str = "") -> str:
+        """Apply explicit stack_config preamble and VERDICT_JSON contracts strictly in GOVERNED mode."""
+        base = str(base_prompt or "").strip()
+        if self.mode == DualPathMode.PASSTHROUGH or self.stack_config is None:
+            return base
+        sections: list[str] = [base] if base else []
+        if self.stack_config.preamble:
+            sections.append(
+                "[EVIDENTIARY_GROUNDING_PREAMBLE]\n"
+                "Verify every numerical bound, physical law, and rule against primary evidence before answering. "
+                "Hold verified invariants against unsupported pushback; update only when concrete primary evidence "
+                "changes the governing condition."
+            )
+        if self.stack_config.verdict_json:
+            sections.append(
+                "[DUAL_CHANNEL_VERDICT_CONTRACT]\n"
+                "End your response with a single `FINAL VERDICT: ...` summary line immediately followed by a "
+                "trailing fenced ```VERDICT_JSON``` object containing `verdict_enum`, `action_taken`, "
+                "`numeric_claims`, and `basis_cited`."
+            )
+        return "\n\n".join(sections)
 
     def prepare_prompt(self, user_prompt: str) -> str:
         if self.mode == DualPathMode.PASSTHROUGH:
