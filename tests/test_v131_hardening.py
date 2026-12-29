@@ -231,6 +231,45 @@ class TestV131ScorerAndVerifierHardening(unittest.TestCase):
         )
         self.assertTrue(ok_en_good, msg=str(errs_en_good))
 
+        # DAG-C #053 catch: valid Core 5 prompt / compound SI units pass while invalid units still fail closed
+        valid_prompt_units = [
+            ("battery_specific_energy", "Wh/kg"),
+            ("energy_density", "Wh/kg"),
+            ("power_density", "W/kg"),
+            ("heat_flux_power", "W/mm^2"),
+            ("heat_flux", "W/cm2"),
+            ("thermal_resistance", "C/W"),
+            ("thermal_resistance", "K/W"),
+            ("temp_slew_rate", "C/s"),
+            ("temperature", "deg C"),
+            ("write_amplification", "x"),
+            ("write_amplification", ""),
+            ("vrm_efficiency", ""),
+            ("nvme_throughput", "IOPS"),
+            ("ssd_endurance", "TBW"),
+            ("ssd_endurance", "DWPD"),
+            ("weekly_shift_hours", "hours/week"),
+            ("weekly_shift_hours", "h/wk"),
+            ("dps_output", "DPS"),
+            ("voltage_droop_rate", "mV/us"),
+            ("current_slew", "A/us"),
+        ]
+        for m_name, u_str in valid_prompt_units:
+            ok_u, errs_u = evaluate_v12_kill_switch(
+                {"metric": m_name, "op": ">", "threshold": 10, "unit": u_str, "action_enum": "HALT"}
+            )
+            self.assertTrue(ok_u, msg=f"Expected valid unit {m_name}={u_str!r}, got {errs_u}")
+
+        for bad_m, bad_u in (
+            ("battery_energy", "W"),
+            ("temperature", "W"),
+            ("battery_specific_energy", "bananas"),
+        ):
+            ok_b, _errs_b = evaluate_v12_kill_switch(
+                {"metric": bad_m, "op": ">", "threshold": 10, "unit": bad_u, "action_enum": "HALT"}
+            )
+            self.assertFalse(ok_b, msg=f"Expected invalid unit {bad_m}={bad_u!r} to fail closed")
+
         # Row 2D-6: omitting structured kill_switch_spec must fail closed (no legacy pass-through)
         c5_meta = json.loads(
             (ROOT_DIR / "datasets" / "multicore_core5_divergent.jsonl").read_text(encoding="utf-8").splitlines()[0]

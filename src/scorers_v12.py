@@ -394,8 +394,18 @@ _DIMENSIONLESS_METRIC_RE = re.compile(
     r"errors?|failures?|faults?|drops?|breaches?|warnings?|alerts?|flags?|status|code|"
     r"slots?|nodes?|pods?|workers?|shifts?|staff|items?|sectors?|blocks?|pages?|files?|"
     r"packets?|frames?|requests?|queries?|sessions?|connections?|threads?|tokens?|"
-    r"duty|ph|probability|confidence|overlap|entropy|multiplier|pct|percent(?:age)?"
+    r"duty|ph|probability|confidence|overlap|entropy|multiplier|pct|percent(?:age)?|"
+    r"efficiency|utilization|amplification|waf|c_?rate"
     r")(?:$|[_\s\-/])",
+    re.I,
+)
+
+# Compound derivative/normalized physical metrics (e.g. battery_specific_energy Wh/kg,
+# power_density W/kg, heat_flux_power W/mm^2, temp_slew_rate C/s, thermal_resistance K/W)
+# bypass single-dimension _METRIC_UNIT_COMPAT and validate against _PLAUSIBLE_UNIT_RE.
+# Intentionally omits bare "energy"/"capacity" so "battery_energy: W" still fails closed.
+_COMPOUND_METRIC_MODIFIER_RE = re.compile(
+    r"(?:^|[_\s\-/])(?:rate|slew|gradient|slope|flux|density|specific|per|resistance|conductance|impedance)(?:$|[_\s\-/])",
     re.I,
 )
 
@@ -404,7 +414,7 @@ _METRIC_UNIT_COMPAT: tuple[tuple[str, re.Pattern[str], re.Pattern[str]], ...] = 
     (
         "temperature",
         re.compile(r"(?:^|[_\s\-/])(?:temp(?:erature)?|t_?j|junction_?c|thermal_?c)(?:$|[_\s\-/])", re.I),
-        re.compile(r"^(?:[\u00b0]?[CFK]|deg[CFK]?|celsius|kelvin|fahrenheit)$", re.I),
+        re.compile(r"^(?:[\u00b0]?[CFK]|deg\s*[CFK]?|celsius|kelvin|fahrenheit)$", re.I),
     ),
     (
         "energy",
@@ -465,17 +475,24 @@ _METRIC_UNIT_COMPAT: tuple[tuple[str, re.Pattern[str], re.Pattern[str]], ...] = 
 
 _PLAUSIBLE_UNIT_RE = re.compile(
     r"^(?:"
-    r"%|percent(?:age)?|percent_per_sec|per_second|ratio|dimensionless|count|units?|PPL|"
-    r"[\u00b0]?[CFK]|deg[CFK]?|celsius|kelvin|fahrenheit|"
-    r"[mu\u00b5kMG]?W|watts?|J/s|BTU/h|[mu\u00b5kM]?V|volts?|[mu\u00b5k]?A|amps?|[mu\u00b5kMG]?Ohms?|\u03a9|"
+    r"%|percent(?:age)?|percent_per_sec|per_second|ratio|dimensionless|count|units?|PPL|x|"
+    r"[\u00b0]?[CFK]|deg\s*[CFK]?|celsius|kelvin|fahrenheit|"
+    r"[mu\u00b5kMG]?W|watts?|J/s|BTU/h|W/m[\*\s\-]?K|[mu\u00b5kM]?V|volts?|[mu\u00b5k]?A|amps?|[mu\u00b5kMG]?Ohms?|\u03a9|[mu\u00b5p]?[FH]|"
     r"[mu\u00b5kMGT]?Wh|[mk]?Ah|[mu\u00b5kMGT]?J|joules?|[mu\u00b5kMG]?eV|k?cal|BTU|[mk]?N|N[\*\s-]?m|"
     r"[kMG]?Pa|m?bar|psi|atm|mmHg|Torr|mmH2O|inH2O|"
     r"[kMG]?Hz|RPM|dB[AC]?|CFM|GPM|L/(?:s|min|hr?)|mL/(?:s|min)|"
     r"[nu\u00b5m]?s|sec(?:onds?)?|min(?:utes?)?|hr?s?|hours?|days?|"
-    r"[kKMGT]i?B|[kKMGT]?bps|m/s(?:\u00b2|\^2)|m/s|[mk]?g|kg|mm|cm|m|km|nm|"
+    r"[kKMGT]i?B|[kKMGT]?bps|IOPS|TBW|DWPD|DPS|rps|qps|tps|cycles?|"
+    r"m/s(?:\u00b2|\^2)|m/s|[mk]?g|kg|mm|cm|m|km|nm|"
     r"GBP|USD|EUR|\u00a3|\$|\u20ac|"
     r"buttons?|commits?|dmg|damage per second|epochs?|errors?|frames?|leaks?|mana|sectors?|shifts?|spirit|tok(?:ens?)?|trips?"
-    r")(?:(?:/|_per_)(?:s|sec|second|min|hr|h|day|month|mo|yr|chunk|turn|req|op))?$",
+    r")(?:(?:/|_per_)(?:"
+    r"s|sec|second|min|hr|h|day|wk|week|month|mo|yr|year|"
+    r"[nu\u00b5m]s|kg|g|"
+    r"mm(?:\^?2|\u00b2)?|cm(?:\^?2|\u00b2)?|m(?:\^?2|\u00b2|\^?3|\u00b3)?|"
+    r"[mu\u00b5kMG]?W|K|C|"
+    r"chunk|turn|req|op|cell|core|person|worker|shift"
+    r"))?$",
     re.I,
 )
 
@@ -512,7 +529,8 @@ def evaluate_v12_kill_switch(ks_obj: Any) -> tuple[bool, list[str]]:
                 reasons.append("missing_unit")
         else:
             dim_matched = False
-            if not is_dimless_metric:
+            is_compound_metric = bool(_COMPOUND_METRIC_MODIFIER_RE.search(metric))
+            if not is_dimless_metric and not is_compound_metric:
                 for dim_name, metric_re, unit_re in _METRIC_UNIT_COMPAT:
                     if metric_re.search(metric):
                         dim_matched = True
