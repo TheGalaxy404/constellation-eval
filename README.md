@@ -1,7 +1,7 @@
 # Constellation (`constellation-eval`)
 
 [![Offline CI](https://github.com/TheGalaxy404/constellation-eval/actions/workflows/ci.yml/badge.svg)](https://github.com/TheGalaxy404/constellation-eval/actions/workflows/ci.yml)
-[![Release: v1.3.0](docs/badges/release.svg)](https://github.com/TheGalaxy404/constellation-eval/releases)
+[![Release: v1.3.1](docs/badges/release.svg)](https://github.com/TheGalaxy404/constellation-eval/releases)
 [![License: MIT](docs/badges/license.svg)](LICENSE)
 [![Skills: centaur-skills](docs/badges/skills.svg)](https://github.com/TheGalaxy404/centaur-skills)
 [![Visual Guide: Programming Pallas Cat](docs/badges/comics.svg)](https://github.com/TheGalaxy404/programming-pallas-cat)

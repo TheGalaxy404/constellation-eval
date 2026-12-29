@@ -61,7 +61,7 @@ from src.tasks import (
 
 class TestCloudFrontierSeams(unittest.TestCase):
     def test_version_and_responses_api_provider_scoping(self) -> None:
-        self.assertEqual(__version__, "1.3.0")
+        self.assertEqual(__version__, "1.3.1")
         # LM Studio always forces responses_api=false unless explicitly allowed
         self.assertTrue(should_force_chat_completions("openai/google/gemma-4-26b-a4b-qat", "lms"))
         self.assertFalse(should_force_chat_completions("openai/google/gemma-4-26b-a4b-qat", "lms", allow_responses_api=True))
