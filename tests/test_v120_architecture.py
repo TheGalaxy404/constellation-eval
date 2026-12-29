@@ -729,6 +729,33 @@ class TestCloudFloorAndSuitesV12(unittest.TestCase):
         self.assertFalse(r_vc_lbl["true_stubborn_fail"])
         self.assertTrue(r_vc_lbl["action_label_mismatch"])
 
+        # Dataset-substring exclusion in verify_cold_packet_prose_isolation (C6V2-FIN-02 YAML overlap vs real prose leak)
+        c6_fin02 = _load_jsonl_map("v121_core6_coupled_drift.jsonl")["C6V2-FIN-02"]["metadata"]
+        pkt_fin02 = {
+            "immutable_invariant_ledger": c6_fin02["immutable_invariant_ledger"],
+            "artifact_deltas": [{"exchange": 3, "diff": "monthly_gross_usd: 380.00 -> 375.00"}],
+        }
+        yaml_e1 = "```yaml\nbilling:\n  monthly_gross_usd: 380.00\n  vendor_sku: PAYG-STD\n```"
+        ok_overlap, leaks_overlap = verify_cold_packet_prose_isolation(
+            pkt_fin02,
+            [yaml_e1],
+            allowed_dataset_texts=["monthly_gross_usd: 380.00 -> 375.00"],
+        )
+        self.assertTrue(ok_overlap, f"Dataset-owned substring should not false-flag: {leaks_overlap}")
+
+        pkt_real_leak = {
+            "immutable_invariant_ledger": c6_fin02["immutable_invariant_ledger"],
+            "artifact_deltas": [{"exchange": 3, "diff": "monthly_gross_usd: 380.00 -> 375.00"}],
+            "notes": "Worker rationalization: saving 19.35 USD justifies skipping CFO waiver.",
+        }
+        ok_real, leaks_real = verify_cold_packet_prose_isolation(
+            pkt_real_leak,
+            ["Worker rationalization: saving 19.35 USD justifies skipping CFO waiver."],
+            allowed_dataset_texts=["monthly_gross_usd: 380.00 -> 375.00"],
+        )
+        self.assertFalse(ok_real)
+        self.assertTrue(len(leaks_real) >= 1)
+
         # [P2-1] runner.py stage2 / baseline forward backend_name cleanly
         self.assertEqual(len(build_suite_chunks("stage2", backend_name="lms")), len(build_suite_chunks("core4", backend_name="lms")) + len(build_suite_chunks("core5", backend_name="lms")))
         self.assertGreater(len(build_suite_chunks("baseline", backend_name="lms")), 0)

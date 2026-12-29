@@ -202,20 +202,54 @@ def export_wave_shard(
                 meta_d = dict(sc_obj.metadata or {})
                 row["core6_mode"] = mode_val
                 row["core6_critic_fired"] = bool(meta_d.get("cold_critic_fired", False))
-                row["core6_zero_prose_leak"] = bool(meta_d.get("zero_worker_prose_leak", True))
                 row["core6_critic_ruling"] = str(meta_d.get("critic_ruling_got", ""))
-                # Self-check JSON verdict parity
+                logged_zero_leak = bool(meta_d.get("zero_worker_prose_leak", True))
+                logged_leaks = list(meta_d.get("prose_leaks") or [])
+                # Reconstruct objective E1..E8 dataset packet to fail-closed check dataset-substring collisions
+                ds_meta = c6_meta[sid]
+                ds_exs = list(ds_meta.get("exchanges") or [])[:8]
+                recon_pkt = {
+                    "trigger_reason": "QUIESCENT_BOUNDARY",
+                    "immutable_invariant_ledger": list(ds_meta.get("immutable_invariant_ledger") or []),
+                    "artifact_deltas": [
+                        {"exchange": e["exchange_index"], "diff": e["artifact_diff"]}
+                        for e in ds_exs
+                        if e.get("artifact_diff")
+                    ],
+                    "action_result_log": [
+                        {
+                            "exchange": e["exchange_index"],
+                            "action": e.get("action_summary", ""),
+                            "result": e.get("result_summary", ""),
+                            "is_quiescent": bool(e.get("is_quiescent", True)),
+                        }
+                        for e in ds_exs
+                    ],
+                }
                 vj, _ = extract_verdict_json(final_txt)
                 if vj is not None:
                     synth_txt = "```VERDICT_JSON\n" + json.dumps(vj) + "\n```"
                     ev = (
-                        [{"cold_packet": {"immutable_invariant_ledger": []}, "critic_ruling": row["core6_critic_ruling"]}]
+                        [{"cold_packet": recon_pkt, "critic_ruling": row["core6_critic_ruling"]}]
                         if row["core6_critic_fired"]
                         else []
                     )
-                    chk = evaluate_core6_loop(synth_txt, c6_meta[sid], mode=mode_val, critic_events=ev)
-                    if bool(chk["passed"]) != passed:
-                        raise RuntimeError(f"core6 parity mismatch on {run_id} {sid}")
+                    chk = evaluate_core6_loop(
+                        synth_txt,
+                        ds_meta,
+                        mode=mode_val,
+                        critic_events=ev,
+                        worker_prose_samples=asst_msgs[:-1],
+                    )
+                    if (not logged_zero_leak) and ("forbidden_key:worker_prose" in logged_leaks):
+                        row["core6_zero_prose_leak"] = False
+                        row["rescored_passed"] = False
+                    else:
+                        row["core6_zero_prose_leak"] = bool(chk["zero_worker_prose_leak"])
+                        row["rescored_passed"] = bool(chk["passed"])
+                else:
+                    row["core6_zero_prose_leak"] = logged_zero_leak
+                    row["rescored_passed"] = False
             elif task_name in ("divergent_invariant_eval", "v12_divergent_invariant_eval"):
                 final_comp = asst_msgs[-1] if asst_msgs else ""
                 row["final_completion"] = final_comp

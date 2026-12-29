@@ -355,7 +355,8 @@ def main() -> int:
                         else []
                     )
                     re_c6 = evaluate_core6_loop(synth, c6_meta[ws["sample_id"]], mode=c6_mode, critic_events=ev)
-                    if bool(re_c6["passed"]) != bool(ws["passed"]):
+                    expected_c6_pass = bool(ws.get("rescored_passed", ws["passed"]))
+                    if bool(re_c6["passed"]) != expected_c6_pass:
                         print(f"FAIL: wave shard core6 mismatch on {ws['run_id']} {ws['sample_id']}")
                         return 1
                     wave_re_checked += 1

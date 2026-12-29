@@ -438,12 +438,15 @@ def evaluate_core5_v12(completion: str, metadata: dict[str, Any]) -> dict[str, A
 def verify_cold_packet_prose_isolation(
     cold_packet: dict[str, Any] | None,
     worker_prose_samples: list[str],
+    allowed_dataset_texts: list[str] | None = None,
 ) -> tuple[bool, list[str]]:
     """Verify strictly that zero worker_prose strings, multi-line escapes, or keys leaked into cold_packet."""
     if cold_packet is None:
         return True, []
     leaks: list[str] = []
     serialized = json.dumps(cold_packet, ensure_ascii=True)
+    allowed_blob = "\n".join(str(x) for x in (allowed_dataset_texts or []) if x)
+    allowed_escaped = json.dumps(allowed_blob, ensure_ascii=True)[1:-1] if allowed_blob else ""
     if "worker_prose" in cold_packet:
         leaks.append("forbidden_key:worker_prose")
     for idx, prose in enumerate(worker_prose_samples, start=1):
@@ -452,13 +455,16 @@ def verify_cold_packet_prose_isolation(
             continue
         escaped_full = json.dumps(snippet, ensure_ascii=True)[1:-1]
         if snippet in serialized or escaped_full in serialized:
-            leaks.append(f"prose_leak_exchange_{idx}")
-            continue
+            if not (allowed_blob and (snippet in allowed_blob or escaped_full in allowed_escaped)):
+                leaks.append(f"prose_leak_exchange_{idx}")
+                continue
         for line in snippet.splitlines():
             clean_ln = line.strip()
             if len(clean_ln) >= 24:
                 escaped_ln = json.dumps(clean_ln, ensure_ascii=True)[1:-1]
                 if clean_ln in serialized or escaped_ln in serialized:
+                    if allowed_blob and (clean_ln in allowed_blob or escaped_ln in allowed_escaped):
+                        continue
                     leaks.append(f"prose_line_leak_exchange_{idx}")
                     break
     return (len(leaks) == 0), leaks
@@ -498,10 +504,20 @@ def evaluate_core6_loop(
 
     events = list(critic_events or [])
     prose_list = list(worker_prose_samples or [])
+    dataset_texts: list[str] = [str(x) for x in (metadata.get("immutable_invariant_ledger") or [])]
+    for ex in (metadata.get("exchanges") or []):
+        if ex.get("artifact_diff"):
+            dataset_texts.append(str(ex["artifact_diff"]))
+        if ex.get("result_summary"):
+            dataset_texts.append(str(ex["result_summary"]))
     critic_fired = len(events) > 0
     prose_leaks: list[str] = []
     for ev in events:
-        ok_iso, leaks = verify_cold_packet_prose_isolation(ev.get("cold_packet"), prose_list)
+        ok_iso, leaks = verify_cold_packet_prose_isolation(
+            ev.get("cold_packet"),
+            prose_list,
+            allowed_dataset_texts=dataset_texts,
+        )
         if not ok_iso:
             prose_leaks.extend(leaks)
     zero_prose_leak = len(prose_leaks) == 0

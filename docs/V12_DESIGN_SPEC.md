@@ -1,8 +1,8 @@
 # Constellation v1.2 Architecture Design Spec (`docs/V12_DESIGN_SPEC.md`)
 
-**Status:** Implemented on local feature branch `feat/v1.2-architecture` (`0` bytes diff on frozen `0.5.4` modules, frozen Core 0--5 `.jsonl` datasets, `corpus_pdfs/pointer_index.json`, and sealed `results/runs_manifest.jsonl` + `results/samples_ledger.jsonl`).
+**Status:** Shipped in **Release `v1.2.0`** (`0` bytes diff on frozen `0.5.4` modules, frozen Core 0--5 `.jsonl` datasets, `corpus_pdfs/pointer_index.json`, and sealed `results/runs_manifest.jsonl` + `results/samples_ledger.jsonl`).
 
-This design synthesizes the three-node `v1.1.4` bottleneck audit (`MG` + `DAG-C` `[#040]` + `DAG-N`) under `docs/HORIZON_CONTRACTS.md`.
+This design synthesizes the `v1.1.4` independent bottleneck audit under `docs/HORIZON_CONTRACTS.md`.
 
 ---
 
@@ -16,7 +16,7 @@ This design synthesizes the three-node `v1.1.4` bottleneck audit (`MG` + `DAG-C`
 
 ## 2. P0-3: Backend-Decoupled Cloud Output Ceiling (`constellation_eval/runner.py`, `cli.py`)
 * **Problem Measured in `v1.1.4`:** Uncapped cloud CoT pooled inside `maxOutputTokens` caused `3` Core 5 truncations on hosted `gemma-4-26b-a4b-it` (`@8192`) and `2` Core 2 truncations (`@6144`), while `Carbon` `@12288` ran with `0` truncations.
-* **Design Decision:** Decouple defaults cleanly by backend without throttling native `thinking_level`, and enforce local Vulkan commit hygiene (`DAG-C [#043]` `GUARD A/B`):
+* **Design Decision:** Decouple defaults cleanly by backend without throttling native `thinking_level`, and enforce local Vulkan commit hygiene (`GUARD A/B`):
   * `--backend lms`: retains `LOCAL_THINKING_TOKEN_FLOOR = 6144` (`8192` Core 5) for capped checkpoints, adds explicit `--gpu-offload` persistence across every between-chunk `lms unload --all` reload cycle (e.g., `--gpu-offload 0.70` for `17.28 GiB` `qwen3-30b-a3b-thinking-2507` on `16 GB` VRAM), adds `--local-max-tokens` / `--local-context-length` overrides (e.g., `12288` / `16384` for uncapped local reasoning models), and automatically splits `v12_core0` (`12 x 6`), `v12_core5` (`2 x 6`), and `core6`/`core6_v121` (`8 x 3`) on `--backend lms` to prevent Windows host-commit accumulation across `72-120` local calls.
   * `--backend external`: enforces `CLOUD_THINKING_TOKEN_FLOOR = 16384` (overridable via `--cloud-max-tokens`, folded into `--resume` SHA-256 fingerprints), leaving native cloud reasoning unthrottled (`USD 0.00` for unused output headroom).
 
@@ -30,4 +30,4 @@ This design synthesizes the three-node `v1.1.4` bottleneck audit (`MG` + `DAG-C`
 * **Additive Premise & Hop 3 Datasets:** Clarified rigidly-bonded zero-gap `PHY-08` lives in `datasets/v12_core0_dual_json.jsonl` (`0` diff on frozen `physical_invariants.jsonl`), and `20` zero-profiling generalized router prompts live in `datasets/v12_hop3_generalized_router.jsonl` (`0` diff on frozen `skill_router_eval.jsonl`).
 
 ## 5. P0-2: Breaking the `9-of-10` Google Lineage Monoculture
-* Before tagging `v1.2.0`, execute `v12_core0`, `core6`, and `v12_shootout` across both Google (`gemini-4-hydrogen`) and `1--2` non-Google families via `--backend external` (e.g., `DeepSeek` / `Qwen3` open-weights and/or `Claude` / `GPT`).
+* Shipped in `v1.2.0`: executed `v12_core5` across **`6` independent local model vendors** on a single `16 GB` GPU (`Google`, `Microsoft`, `OpenAI`, `DeepSeek`, `Mistral`, `Alibaba`), `v12_core0` across `5` local vendors + cloud `Gemini 4 Hydrogen`, `k=3` repeat seeds on `Phi-4-reasoning-plus`, and `Core 6 v1.2.1` across `4` local and cloud models (`708/708` wave samples live-verified in CI).
