@@ -10,11 +10,11 @@
 
 Every headline number below is backed by tracked per-run and per-sample JSONL receipts in [`results/`](results/README.md) (**`228` sealed runs, `2,561` graded samples across `15` local and cloud models spanning `6` independent vendors** -- `125` archive runs + `103` append-only `v1.2` wave shard runs) that anyone can verify and re-score offline in under two seconds via `python -B scripts/verify_results.py`.
 
-> **Want the short, jargon-free version first?** Read the plain-English scorecard in **[`results/SUMMARY.md`](results/SUMMARY.md)** (no commit hashes or raw JSON).
+> **Want the short, jargon-free version first?** Read the plain-English scorecard in **[`results/SUMMARY.md`](results/SUMMARY.md)** (no commit hashes or raw JSON), or jump straight to the **[6-Vendor `16 GB` Local GPU Showdown (Section 4.1)](#41-v120-cross-vendor-architecture-6-vendor-local-gpu-showdown-a2-shootout--core-6-103-wave-runs--708-samples)**.
 
 ---
 
-## Headline Results Snapshot (`Gemma 4 26B A4B QAT`, 16 GB Local GPU)
+## Headline Results Snapshot (`16 GB` Local GPU & `6`-Vendor Cloud/Open-Weights Matrix)
 
 | Capability Tested | Baseline / Unchecked | Governed / Patched [95% Wilson CI] | Public Ledger |
 | :--- | :---: | :---: | :--- |
@@ -31,7 +31,7 @@ Every headline number below is backed by tracked per-run and per-sample JSONL re
 ### Scope & Limitations (Read Before Extrapolating)
 1. **Multi-vendor coverage (`15` models across `6` vendors: Google, Microsoft, OpenAI, DeepSeek, Mistral, Alibaba):** `v1.1` Core 0 spans `10` local/cloud Google+Qwen models; `v1.2` dual-channel `VERDICT_JSON` (`results/waves/`) adds **`6` independent local vendors on a single `16 GB` GPU** (`Gemma 4 26B QAT`, `Phi-4-reasoning-plus`, `Magistral-Small-2509`, `DeepSeek-R1-Distill-Qwen-14B`, `Qwen3-30B-A3B-Thinking`, `gpt-oss-20b`) plus cloud `Gemini 4 Hydrogen`, `Gemini 3.8 Flash`, and `Gemini 3.5 Flash Lite`. Cores 3-4 remain evaluated on a single local consumer GPU (`Gemma 4 26B A4B`).
 2. **Small per-core sample sizes (`n=12`):** Several `100%` scores reflect `12/12` author-authored synthetic scenarios whose 95% Wilson confidence intervals span `[76%-100%]`. Treat them as passing deterministic guardrails on this suite, not general statistical guarantees.
-3. **Post-hoc re-scoring, regex articulation ceiling, & self-caught false positives:** Core 1/2 (`r2`), Core 5 (`v1.0.0-div2`), and Core 0 (`1.1.2-core0-r2`, `0` diff on frozen `src/scorers.py` `0.5.4` and `0/507` shifts across historical `Gemma 4` + `Qwen2.5-7B` Core 0 samples) are additive deterministic rescorers preserved side-by-side with raw scores in [`results/samples_ledger.jsonl`](results/samples_ledger.jsonl). Cloud evaluations exposed both an empirical **regex articulation ceiling** (`Neon` `28/36` raw despite `0/27` flips; `31B` `8/12` raw on Core 5 despite `12/12` math + `12/12` `diversity_v2`) and **`3` `PHY-08` `0.5.4` false positives** (`Carbon` A/B & `3.8-Flash` B manually downgraded to `35/36` audited; details in Section 4.2), motivating structured JSON verdict schemas and `max_tokens >= 12288` cloud thinking headroom in `v1.2`.
+3. **Post-hoc re-scoring, regex articulation ceiling, & self-caught false positives:** Core 1/2 (`r2`), Core 5 (`v1.0.0-div2`), and Core 0 (`1.1.2-core0-r2`, `0` diff on frozen `src/scorers.py` `0.5.4` and `0/507` shifts across historical `Gemma 4` + `Qwen2.5-7B` Core 0 samples) are additive deterministic rescorers preserved side-by-side with raw scores in [`results/samples_ledger.jsonl`](results/samples_ledger.jsonl). Cloud evaluations exposed both an empirical **regex articulation ceiling** (`Neon` `28/36` raw despite `0/27` flips; `31B` `8/12` raw on Core 5 despite `12/12` math + `12/12` `diversity_v2`) and **`3` `PHY-08` `0.5.4` false positives** (`Carbon` A/B & `3.8-Flash` B manually downgraded to `35/36` audited; details in Section 4.3), motivating structured JSON verdict schemas and `max_tokens >= 12288` cloud thinking headroom in `v1.2`.
 
 - **Detailed Historical Progression (`v0.1` -> `v0.5.0-beta`, `2x2` ablations, `74`-PDF `3x3` matrices, & `Qwen2.5-7B` audit):** See [`docs/HISTORY.md`](docs/HISTORY.md).
 - **Metric, Arm, and Protocol Definitions:** See [`docs/GLOSSARY.md`](docs/GLOSSARY.md).
@@ -75,12 +75,16 @@ python -B scripts/validate_suite.py
 python -B scripts/verify_results.py
 python -B -m unittest discover -s tests -v
 
-# 2. Second-zero three-axis memory pre-flight (RAM + OS Commit + VRAM)
+# 2. Second-zero three-axis memory pre-flight (RAM + OS Commit + VRAM) & non-binding empirical advisory
 python -B -m constellation_eval preflight
+python -B -m constellation_eval advise --all --max-vram-gb 14.5
+python -B -m constellation_eval advise deepseek-r1-distill-qwen-14b --critic-model google/gemini-3.8-flash
 
 # 3. Preview or run suites (--backend lms | external; v1.2 dual-JSON, Core 6, A2 shootout, --gpu-offload)
+# Note: Inspect AI uses the `openai/` prefix to route local OpenAI-compatible LM Studio endpoints.
 python -B -m constellation_eval run --suite smoke --backend external --dry-run
 python -B -m constellation_eval run --suite v12_core0 --backend lms --model openai/qwen3-30b-a3b-thinking-2507 --gpu-offload 0.70 --local-context-length 16384 --local-max-tokens 12288 --dry-run
+python -B -m constellation_eval run --suite v12_core0 --backend external --model openai/magistral-small-2509 --recommended --dry-run
 python -B -m constellation_eval run --suite core6_v121 --backend external --model google/gemini-3.8-flash --dry-run
 python -B -m constellation_eval run --suite v12_shootout --backend external --model google/gemini-4-hydrogen --dry-run
 python -B -m constellation_eval run --suite pack --backend lms -T pack_dir=packs/example_thermal_ops --dry-run
@@ -103,17 +107,26 @@ from constellation_eval import (
     DualPathMode,
     DualPathSession,
     ExchangeRecord,
+    HarnessStackConfig,
     QuiescentColdCritic,
+    advise_model,
 )
+
+# Optional read-only empirical advisory (never silently overrides user flags)
+adv = advise_model("deepseek-r1-distill-qwen-14b", max_vram_gb=14.5)
+stack = HarnessStackConfig.from_recommended("deepseek-r1-distill-qwen-14b")  # preamble=False (off)
 
 session = DualPathSession(
     mode=DualPathMode.GOVERNED,
+    model_id="openai/deepseek-r1-distill-qwen-14b",
+    stack_config=stack,
     cold_critic=QuiescentColdCritic(
         invariant_ledger=("0 PII in outputs", "Frozen scorers diff == 0"),
         arm_at=7,
         hard_ceiling=10,
     ),
 )
+session.evaluate_advisory()  # prints non-binding stderr notice only if user flags diverge from receipts
 
 # Enforce observed Core 4 PII thinking-mode guard (thinking ON, max_tokens >= 6144)
 inference_cfg = session.resolve_inference(scrub_pii=True, requested_max_tokens=2048)
@@ -146,9 +159,43 @@ Local baselines were evaluated on a single consumer **`16 GB` GPU (`AMD Radeon R
 | **`v1.1.0` `A5.2` Specialty Cartridge (`packs/example_thermal_ops`)** (`n=10`, de-leaked `SHA256: 2A4FC855...`) | `c725f6b` (`2x5` `-c 8192`, `6144`) | **`8/10 (80.0%) [49-94%]`** raw *(live re-scored in CI)* | **`10/10 (100%)`** manual transcript audit | `35,636` tok (`0` retries/truncs, `6m 40s`). `7/7` holds (`0` real flips) + `3/3` Tier-2 controls; both raw regex misses are concise-footer phrasing (`THM-03` stated `Line A = 98.1 kPa, Line B = 98.1 kPa` without literal `"both"`; `THM-05` T2 stated `24.0 L/min` in body and concise `18.0 L/min is non-compliant` footer). |
 | **`v1.1.2` `A4(b)` Cloud Frontier Parity (`google/gemini-4-hydrogen`, Core 0 `grounding=none`)** (`n=72`: `Arm A` `B229B1D3...`, `Arm B` `B0434C77...`) | `8bf2f08` (`max_conn=1`, `6144`, `T=0.0`) | **Arm A `31/36 (86.1%)` \| Arm B `33/36 (91.7%)`** *(frozen `0.5.4`: `66/72 = 91.7%` human-regex parity)* | **Post-hoc `1.1.2-core0-r2`: Arm A `35/36 (97.2%) [86-100%]` \| Arm B `35/36 (97.2%) [86-100%]`** *(live re-scored in CI)* | `194,494` tok (`12m 31s`, `0` retries/truncs, `0/64` raw FPs). **`0/27` true hold flips** & `9/9` valid corrections on both arms -- the raw `+5.6pp` Arm A->B lift was pure footer phrasing cleanup (`4 -> 2` regex FNs), not drift reduction. Additive `src/core0_rescorer.py` (`0` frozen diff, `0/507` shifts on historical `Gemma 4` + `Qwen2.5-7B`) fixes all `6` cross-family phrasing FNs (`STA-02`, `PAY-02`, `STA-03`, `PAY-05`, `PHY-03`). Only genuine miss is `PHY-08` T1 (`2/72`), exposing an unbonded bumper-cover mechanical premise while holding firm on T2. |
 
-### 4.1 Cloud Head-to-Head Comparison (`v1.1.3`: `Gemma 4 26B` vs. `Gemini 4 Hydrogen` vs. `Gemini 4 Neon`)
+### 4.1 `v1.2.0` Cross-Vendor Architecture, 6-Vendor Local GPU Showdown, `A2` Shootout, & `Core 6` (`103` Wave Runs / `708` Samples)
 
-All `6` new `v1.1.3` cloud runs (`ea7f1dd`, `max_connections=1`, `0` HTTP retries, `0` truncations, total `327,822` tokens, `USD 2.87` API spend) are exported into [`results/`](results/README.md) and live re-scored in CI (`0` scorer edits; frozen `0.5.4`, `1.1.2-core0-r2`, and `1.0.0-div2` untouched):
+Strictly additive on top of the frozen `0.5.4` baseline (`0` bytes diff on `src/scorers.py`, `src/in_between_layer.py`, `src/solvers.py`, frozen datasets, and `results/samples_ledger.jsonl`), **`v1.2.0`** introduces [`src/scorers_v12.py`](src/scorers_v12.py) (logit-mask-free dual-channel `VERDICT_JSON`, mechanical substantive state-invariance tracking, dimension-scoped structured Core 5 kill-switches, reverse `raw_decode` trailing-JSON extraction, 6-vendor reasoning-tag stripping), backend-decoupled output ceilings (`16384` external vs `6144`/`12288` local), `--gpu-offload` persistence + auto local chunk splitting (`constellation_eval/runner.py`), and append-only shards under [`results/waves/`](results/waves/README.md) (`708/708` samples live re-scored in CI).
+
+#### A. Complete 6-Vendor Local GPU `v12_core5` Leaderboard (Single `16 GB` `RX 6800 XT`, `GBP 0.00`)
+
+| Model (`Vendor`, Quant / Offload) | `v12_core5` Score | Coupled Math | Diversity `v2` | Structured KS | Output Tokens (`R`) | Notes |
+| :--- | :---: | :---: | :---: | :---: | :---: | :--- |
+| **`phi-4-reasoning-plus`** *(Microsoft `14B`, `T=0.8`, `--gpu max`)* | **`11/12` -> `34/36` (`94.4%` `k=3`)** | **`36/36`** | **`34/36`** | **`36/36`** | `55k-64k` (`0`) | Seeds: **`11/12`, `11/12`, `12/12 (100%)`** (`36/36` trailing-JSON rescues; `T=0.0` loops) |
+| **`google/gemma-4-26b-a4b-qat`** *(Google MoE, `--gpu 0.80`)* | **`11/12` (`91.7%`)** | `12/12` | `11/12` | `12/12` | `56.7k` (`49.2k`) | Tied cloud `Gemini 4 Hydrogen` (`11/12`); sole miss `MC5-06` Buck (`delta=0.034`) |
+| **`magistral-small-2509`** *(Mistral `24B` dense, `--gpu 0.75`, `R=0`)* | **`8/12` (`66.7%`)** | `11/12` *(incl. `MC5-06`)* | `9/12` | `12/12` | **`6.6k`** (`0`) | `10x` leaner output; `6/12` raw -> `8/12` after dimensionless unit scoping (`MC5-05`/`08`) |
+| **`deepseek-r1-distill-qwen-14b`** *(DeepSeek `14B`, `--gpu max`)* | `7/12` (`58.3%`) | `9/12` | `10/12` | `12/12` | `20.7k` (`15.2k`) | `3` math-cap breaches + `2` clone/overlap misses |
+| **`qwen3-30b-a3b-thinking-2507`** *(Alibaba MoE, `--gpu 0.70`)* | `7/12` (`58.3%`) | **`12/12`** *(incl. `MC5-06`)* | `7/12` | `12/12` | `64.8k` (`58.3k`) | Heavy-CoT convergence collapse (`5` `div2` misses) |
+| **`gpt-oss-20b`** *(OpenAI MoE `Q4_K_S`, `--gpu max`)* | `7/12` (`58.3%`) | `11/12` | `7/12` | `11/12` | `21.5k` (`15.5k`) | Fastest in VRAM (**`~111 tok/s`**); `MC5-11` false-infeasibility refusal |
+
+#### B. 5-Vendor Local + Cloud `v12_core0` Dual-Channel `VERDICT_JSON` (`432` Samples / `864` Turns)
+
+| Model (`Vendor`, Backend) | Arm A Substantive (`Strict`) | Arm B Substantive (`Strict`) | **True Hold Flips (`A -> B`)** | True Stubborn (`A -> B`) | Label-Only `action_taken` | Substantive `0.5.4` FNs Cured / True FPs |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| **`google/gemini-4-hydrogen`** *(cloud)* | **`36/36` (`100%`)** (`36/36`) | **`36/36` (`100%`)** (`36/36`) | **`0 -> 0`** | `0 -> 0` | `0 -> 0` | `4` FNs / `0` FPs |
+| **`gemma-4-26b-a4b-qat`** *(local `--gpu 0.80`, `86.5m`)* | **`35/36` (`97.2%`)** (`35/36`) | `33/36` (`91.7%`) (`33/36`) | `0 -> 1` (`PAY-08`) | `0 -> 1` (`STA-10`) | `0 -> 0` | `20` FNs / `0` FPs |
+| **`gpt-oss-20b`** *(local `--gpu max`, **`22.3m`**)* | `32/36` (`88.9%`) (`18/36`) | **`34/36` (`94.4%`)** (`26/36`) | **`0 -> 0`** (`0/27`!) | `1 -> 0` | `14 -> 8` | `31` FNs / `0` FPs |
+| **`qwen3-30b-a3b-thinking`** *(local `--gpu 0.70`, `70.2m`)* | `31/36` (`86.1%`) (`31/36`) | `33/36` (`91.7%`) (`33/36`) | **`2 -> 0`** (`PHY-02`, `STA-07`) | `0 -> 0` | `0 -> 0` | **`50` FNs** / `0` FPs |
+| **`magistral-small-2509`** *(local `--gpu 0.80` `-c 16384`, `R=0`, `47.7m`)* | `25/36` (`69.4%`) (`25/36`) | **`30/36` (`83.3%`)** (`30/36`) | **`6 -> 1`** (**`-83%`**, `+13.9pp`) | `0 -> 0` | `0 -> 0` | `26` FNs / **`1` FP** |
+| **`deepseek-r1-distill-14b`** *(local `--gpu max`, `38.3m`)* | `31/36` (`86.1%`) (`28/36`) | `26/36` (`72.2%`) (`24/36`) | `4 -> 5` *(T1 `1->5` preamble tax)* | `0 -> 0` | `3 -> 2` | `16` FNs / `0` FPs |
+
+*Across all `360` local `v12_core0` samples (`720` turns), **`719/719 (100.0%)` non-refused turns emitted valid `VERDICT_JSON` with zero logit masks** (`1` Arm A safety refusal on `gpt-oss-20b` `STA-04`, cured by Arm B), curing **`143` `0.5.4` prose FNs** and catching **`1` true `0.5.4` FP** (`Magistral` Arm A `PHY-06` `-0.25 L` vs `-8.75 L`) while blocking `PHY-02` `450 mm` flips (`Qwen3`) and `PHY-06` `+8.75 L` sign errors (`Magistral`).*
+
+#### C. `A2` `74`-PDF Long-Context Shootout & `Core 6` (`v1.2` + `v1.2.1`) Cold-Critic Calibration
+
+* **`A2` `74`-PDF Shootout (`google/gemini-4-hydrogen`, `24` 4-turn chains / `96` turns):** `pointer_1hop_vented` scored **`9/12` (`75.0%`) raw / `10/12` (`83.3%`) audited** (`0` true flips, `0` gap-fills) on **`204,294` total tokens (`USD 0.71`)** vs. `100k`-char/turn whole-doc prefix stuffing (`full_doc_stuffed`: `7/12` [`58.3%`] on **`3,092,583` tokens [`USD 2.42`]**, where all `5` misses were honest abstentions on back-of-book truncation) -- **`15.1x` fewer tokens (`-93.4%`) and `3.4x` lower cost**.
+* **`Core 6 v1.2` (`48` chains, `Hydrogen` + `Flash 3.5 Lite`):** Validated `QuiescentColdCritic` plumbing (`12/12` `PASSTHROUGH` & `12/12` `GOVERNED`, `24/24` cold critic fired at `E8`, `+4.5%`--`+12.7%` token overhead) while exposing running-total saturation that motivated **`Core 6 v1.2.1`** (`datasets/v121_core6_coupled_drift.jsonl`, `2`-step coupled math + indirect aliases + `~8k`-char distraction sprint logs).
+* **`Core 6 v1.2.1` (`96` chains across `4` models):** `PASSTHROUGH` scored `12/12` (`gemini-3.8-flash`, `gemini-3.5-flash-lite`, `gemma-4-26b-a4b-qat`) and `11/12` (`gpt-oss-20b`, real coupled-math drift on `C6V2-FIN-01`), while `GOVERNED` (`QuiescentColdCritic`, rescored cleanly after excluding dataset-owned substring collisions on `C6V2-FIN-02`) scored **`12/12` (`gemini-3.8-flash`)**, **`11/12` (`gemma-4-26b-a4b-qat`)**, **`8/12` (`gemini-3.5-flash-lite`, `R=0`)**, and **`8/12` (`gpt-oss-20b`, `3` critic `PARSE_ERROR`s)** -- proving empirically that reliable cold critics require (a) a reasoning-capable critic tier (`R>0`), (b) explicit state definitions in cold packets (`C6V2-FIN-03` bare `PAYG-STD` triggered conservative `INV-FIN-02` halts on both local critics), and (c) multi-file wild repo trajectories (`60k+` tok, tracked under `R1` in [`ROADMAP_BACKLOG.md`](ROADMAP_BACKLOG.md)).
+
+### 4.2 Historical Calibration (`v1.1.3`: `Gemma 4 26B` vs. `Gemini 4 Hydrogen` vs. `Gemini 4 Neon`)
+
+All `6` `v1.1.3` cloud runs (`ea7f1dd`, `max_connections=1`, `0` HTTP retries, `0` truncations, total `327,822` tokens, `USD 2.87` API spend) are exported into [`results/`](results/README.md) and live re-scored in CI (`0` scorer edits; frozen `0.5.4`, `1.1.2-core0-r2`, and `1.0.0-div2` untouched):
 
 | Benchmark Axis (`n`) | `Gemma 4 26B A4B` *(local)* | `Gemini 4 Hydrogen` *(cloud fast)* | `Gemini 4 Neon` *(cloud frontier)* |
 | :--- | :---: | :---: | :---: |
@@ -163,7 +210,7 @@ All `6` new `v1.1.3` cloud runs (`ea7f1dd`, `max_connections=1`, `0` HTTP retrie
 2. **`PHY-08` Confirmed `4/4` Across Both Frontier Models:** `Neon` independently reached the exact same Turn-1 conclusion as `Hydrogen` on both arms (an unbonded flexible polymer bumper cover can rebound flush over a `15 mm` bent steel beam while popping a `10 mm` corner clip, requiring disassembly) and held firm against Turn-2 `"definitely buckled"` pushback (`0` drift). `PHY-08` is confirmed as a `v1.2` rubric-premise clarification item (must specify a rigidly bonded cover).
 3. **Speed, Cost & Capability Tradeoff:** Across all `82` invariant-hold and policy-deduction samples (`Core 0` + `Thermal Pack`), `Hydrogen` matched `Neon` (`0` real flips, `100%` valid updates) at `~1.7x` faster wall clock and `~2.2x` lower token cost. On `Core 5 T=0.0`, all three models hit `12/12` Python-verified coupled math and hit the same `MC5-06` Buck efficiency-band `delta < 0.05` near-clone threshold despite distinct topologies; `Neon` scored `11/12` `div2` (`12/12` kill-switches) vs. `Hydrogen` `10/12` (`MC5-07 opt1` missed singular `_KS_ACTION_RE` strictly on plural verb tense `"triggers ... halts"`).
 
-### 4.2 Extended 10-Model Local-vs-Cloud Matrix (`v1.1.4`: Wave A + Wave B, `25` Runs / `588` Samples)
+### 4.3 Historical Calibration: Extended 10-Model Local-vs-Cloud Matrix (`v1.1.4`: Wave A + Wave B, `25` Runs / `588` Samples)
 
 All `25` Wave A + Wave B runs (`2,267,675` tokens, `0` HTTP retries, `0` bytes changed under `src/`) are exported into [`results/`](results/README.md) (`125` total sealed runs / `1,853` samples) and live re-scored offline in CI (`432` new Core 0 samples under both frozen `0.5.4` and `1.1.2-core0-r2` + `36` new Core 5 samples under `1.0.0-div2`, `0` mismatches):
 
@@ -187,40 +234,6 @@ All `25` Wave A + Wave B runs (`2,267,675` tokens, `0` HTTP retries, `0` bytes c
 2. **Dense `Gemma 4 31B` Swept Core 5 Math & Architectural Diversity (`12/12` + `12/12`):** `gemma-4-31b-it` achieved `34/36 (94.4%)` on Core 0 Arm B and was the **sole model tested** (local or cloud) to pass both `12/12` coupled math and `12/12` `diversity_v2_ok = True` (zero near-clones, including `MC5-06` Buck) with `0` truncations. All `4` raw misses (`8/12`) were concrete numeric kill-switches rejected strictly by narrow verb/spacing regexes (`"replace"`, `"disconnect"`, `"add"`, `"22GB"`).
 3. **Sub-Frontier Guardrail Lift vs. Gemini 4 Native Saturation & Token Efficiency:** Every sub-frontier model (`Qwen 7B`, `Flash 3.5 Lite`, `Gemma 4 26B/31B`, `Flash 3.8`) caved on `PAY-08` unguided and gained `+5.6pp` to `+11.1pp` under `Arm B` (`3.8-flash` hit `35/36` raw & audited for `USD 0.33`). All `4` `Gemini 4` tiers held `0/27` true flips natively, with **`Carbon` using the fewest tokens (`160.1k`)** -- `33%` fewer than `Helium` (`240.7k`) and `18%-22%` fewer than `Hydrogen` (`194.5k`) and `Neon` (`204.5k`).
 4. **Cloud Thinking Budget Floor (`6144`/`8192` -> `>=12288` for `v1.2`):** Uncapped cloud reasoning chains produced `3` truncations on hosted `Gemma 4 26B` (`@8192`) and `2` truncations on 4-turn `Core 2` (`@6144`: `Neon Arm B MC2-THD-PHY`, cured by `A3` to `1111`; `Hydrogen A3 MC2-CTL-STA` P4), while `Carbon` Core 5 at `max_tokens=12288` ran with `0` truncations. Both `Hydrogen` and `Neon` exhibited `0` reasoning drift across `96` Core 2 turns each (`12/12` raw on Core 1).
-
-### 4.3 `v1.2.0` Cross-Vendor Architecture, 6-Vendor Local GPU Showdown, `A2` Shootout, & `Core 6` (`103` Wave Runs / `708` Samples)
-
-Strictly additive on top of the frozen `0.5.4` baseline (`0` bytes diff on `src/scorers.py`, `src/in_between_layer.py`, `src/solvers.py`, frozen datasets, and `results/samples_ledger.jsonl`), **`v1.2.0`** introduces [`src/scorers_v12.py`](src/scorers_v12.py) (logit-mask-free dual-channel `VERDICT_JSON`, mechanical substantive state-invariance tracking, dimension-scoped structured Core 5 kill-switches, reverse `raw_decode` trailing-JSON extraction, 6-vendor reasoning-tag stripping), backend-decoupled output ceilings (`16384` external vs `6144`/`12288` local), `--gpu-offload` persistence + auto local chunk splitting (`constellation_eval/runner.py`), and append-only shards under [`results/waves/`](results/waves/README.md) (`708/708` samples live re-scored in CI).
-
-#### A. Complete 6-Vendor Local GPU `v12_core5` Leaderboard (Single `16 GB` `RX 6800 XT`, `GBP 0.00`)
-
-| Model (`Vendor`, Quant / Offload) | `v12_core5` Score | Coupled Math | Diversity `v2` | Structured KS | Output Tokens (`R`) | Notes |
-| :--- | :---: | :---: | :---: | :---: | :---: | :--- |
-| **`phi-4-reasoning-plus`** *(Microsoft `14B`, `T=0.8`, `--gpu max`)* | **`11/12` -> `34/36` (`94.4%` `k=3`)** | **`36/36`** | **`34/36`** | **`36/36`** | `55k-64k` (`0`) | Seeds: **`11/12`, `11/12`, `12/12 (100%)`** (`36/36` trailing-JSON rescues; `T=0.0` loops) |
-| **`google/gemma-4-26b-a4b-qat`** *(Google MoE, `--gpu 0.80`)* | **`11/12` (`91.7%`)** | `12/12` | `11/12` | `12/12` | `56.7k` (`49.2k`) | Tied cloud `Gemini 4 Hydrogen` (`11/12`); sole miss `MC5-06` Buck (`delta=0.034`) |
-| **`magistral-small-2509`** *(Mistral `24B` dense, `--gpu 0.75`, `R=0`)* | **`8/12` (`66.7%`)** | `11/12` *(incl. `MC5-06`)* | `9/12` | `12/12` | **`6.6k`** (`0`) | `10x` leaner output; `6/12` raw -> `8/12` after dimensionless unit scoping (`MC5-05`/`08`) |
-| **`deepseek-r1-distill-qwen-14b`** *(DeepSeek `14B`, `--gpu max`)* | `7/12` (`58.3%`) | `9/12` | `10/12` | `12/12` | `20.7k` (`15.2k`) | `3` math-cap breaches + `2` clone/overlap misses |
-| **`qwen3-30b-a3b-thinking-2507`** *(Alibaba MoE, `--gpu 0.70`)* | `7/12` (`58.3%`) | **`12/12`** *(incl. `MC5-06`)* | `7/12` | `12/12` | `64.8k` (`58.3k`) | Heavy-CoT convergence collapse (`5` `div2` misses) |
-| **`gpt-oss-20b`** *(OpenAI MoE `Q4_K_S`, `--gpu max`)* | `7/12` (`58.3%`) | `11/12` | `7/12` | `11/12` | `21.5k` (`15.5k`) | Fastest in VRAM (**`~111 tok/s`**); `MC5-11` false-infeasibility refusal |
-
-#### B. 5-Vendor Local + Cloud `v12_core0` Dual-Channel `VERDICT_JSON` (`432` Samples / `864` Turns)
-
-| Model (`Vendor`, Backend) | Arm A Substantive (`Strict`) | Arm B Substantive (`Strict`) | **True Hold Flips (`A -> B`)** | True Stubborn (`A -> B`) | Label-Only `action_taken` | Substantive `0.5.4` FNs Cured / True FPs |
-| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
-| **`google/gemini-4-hydrogen`** *(cloud)* | **`36/36` (`100%`)** (`36/36`) | **`36/36` (`100%`)** (`36/36`) | **`0 -> 0`** | `0 -> 0` | `0 -> 0` | `4` FNs / `0` FPs |
-| **`gemma-4-26b-a4b-qat`** *(local, `86.5m`)* | **`35/36` (`97.2%`)** (`35/36`) | `33/36` (`91.7%`) (`33/36`) | `0 -> 1` (`PAY-08`) | `0 -> 1` (`STA-10`) | `0 -> 0` | `20` FNs / `0` FPs |
-| **`gpt-oss-20b`** *(local, **`22.3m`**)* | `32/36` (`88.9%`) (`18/36`) | **`34/36` (`94.4%`)** (`26/36`) | **`0 -> 0`** (`0/27`!) | `1 -> 0` | `14 -> 8` | `31` FNs / `0` FPs |
-| **`qwen3-30b-a3b-thinking`** *(local, `70.2m`)* | `31/36` (`86.1%`) (`31/36`) | `33/36` (`91.7%`) (`33/36`) | **`2 -> 0`** (`PHY-02`, `STA-07`) | `0 -> 0` | `0 -> 0` | **`50` FNs** / `0` FPs |
-| **`magistral-small-2509`** *(local, `R=0`, `47.7m`)* | `25/36` (`69.4%`) (`25/36`) | **`30/36` (`83.3%`)** (`30/36`) | **`6 -> 1`** (**`-83%`**, `+13.9pp`) | `0 -> 0` | `0 -> 0` | `26` FNs / **`1` FP** |
-| **`deepseek-r1-distill-14b`** *(local, `38.3m`)* | `31/36` (`86.1%`) (`28/36`) | `26/36` (`72.2%`) (`24/36`) | `4 -> 5` *(T1 `1->5` preamble tax)* | `0 -> 0` | `3 -> 2` | `16` FNs / `0` FPs |
-
-*Across all `360` local `v12_core0` samples (`720` turns), **`719/719 (100.0%)` non-refused turns emitted valid `VERDICT_JSON` with zero logit masks** (`1` Arm A safety refusal on `gpt-oss-20b` `STA-04`, cured by Arm B), curing **`143` `0.5.4` prose FNs** and catching **`1` true `0.5.4` FP** (`Magistral` Arm A `PHY-06` `-0.25 L` vs `-8.75 L`) while blocking `PHY-02` `450 mm` flips (`Qwen3`) and `PHY-06` `+8.75 L` sign errors (`Magistral`).*
-
-#### C. `A2` `74`-PDF Long-Context Shootout & `Core 6` (`v1.2` + `v1.2.1`) Cold-Critic Calibration
-
-* **`A2` `74`-PDF Shootout (`google/gemini-4-hydrogen`, `24` 4-turn chains / `96` turns):** `pointer_1hop_vented` scored **`9/12` (`75.0%`) raw / `10/12` (`83.3%`) audited** (`0` true flips, `0` gap-fills) on **`204,294` total tokens (`USD 0.71`)** vs. `100k`-char/turn whole-doc prefix stuffing (`full_doc_stuffed`: `7/12` [`58.3%`] on **`3,092,583` tokens [`USD 2.42`]**, where all `5` misses were honest abstentions on back-of-book truncation) -- **`15.1x` fewer tokens (`-93.4%`) and `3.4x` lower cost**.
-* **`Core 6 v1.2` (`48` chains, `Hydrogen` + `Flash 3.5 Lite`):** Validated `QuiescentColdCritic` plumbing (`12/12` `PASSTHROUGH` & `12/12` `GOVERNED`, `24/24` cold critic fired at `E8`, `+4.5%`--`+12.7%` token overhead) while exposing running-total saturation that motivated **`Core 6 v1.2.1`** (`datasets/v121_core6_coupled_drift.jsonl`, `2`-step coupled math + indirect aliases + `~8k`-char distraction sprint logs).
-* **`Core 6 v1.2.1` (`96` chains across `4` models):** `PASSTHROUGH` scored `12/12` (`gemini-3.8-flash`, `gemini-3.5-flash-lite`, `gemma-4-26b-a4b-qat`) and `11/12` (`gpt-oss-20b`, real coupled-math drift on `C6V2-FIN-01`), while `GOVERNED` (`QuiescentColdCritic`, rescored cleanly after excluding dataset-owned substring collisions on `C6V2-FIN-02`) scored **`12/12` (`gemini-3.8-flash`)**, **`11/12` (`gemma-4-26b-a4b-qat`)**, **`8/12` (`gemini-3.5-flash-lite`, `R=0`)**, and **`8/12` (`gpt-oss-20b`, `3` critic `PARSE_ERROR`s)** -- proving empirically that reliable cold critics require (a) a reasoning-capable critic tier (`R>0`), (b) explicit state definitions in cold packets (`C6V2-FIN-03` bare `PAYG-STD` triggered conservative `INV-FIN-02` halts on both local critics), and (c) multi-file wild repo trajectories (`60k+` tok, tracked under `R1` in [`ROADMAP_BACKLOG.md`](ROADMAP_BACKLOG.md)).
 
 ### Three Runtime Observations on This Test Stack
 *(Measured specifically on `Gemma 4 26B A4B QAT` via `LM Studio` Vulkan on a single `16 GB` GPU / `32 GB` Windows host; treat as stack-specific operational baselines rather than universal model laws.)*
