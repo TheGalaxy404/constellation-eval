@@ -43,7 +43,8 @@ jobs:
         run: |
           python -m venv /tmp/wheel-smoke
           /tmp/wheel-smoke/bin/pip install --no-deps dist/*.whl
-          /tmp/wheel-smoke/bin/python -B -c "import sys, constellation_eval as ce; bad = [m for m in sys.modules if m == 'inspect_ai' or m.startswith('inspect_ai.')]; assert not bad, bad; profs = ce.load_empirical_profiles(); assert len(profs) >= 15, len(profs); adv = ce.advise_model('deepseek-r1-distill-qwen-14b'); assert adv.preamble_recommendation == 'off'; print('WHEEL_SMOKE_OK', ce.__version__, 'profiles=', len(profs))"
+          cd /tmp
+          /tmp/wheel-smoke/bin/python -B -c "import sys, constellation_eval as ce; assert 'site-packages' in ce.__file__, ce.__file__; bad = [m for m in sys.modules if m == 'inspect_ai' or m.startswith('inspect_ai.')]; assert not bad, bad; profs = ce.load_empirical_profiles(); models = profs.get('models', {}); assert len(models) >= 15, len(models); adv = ce.advise_model('deepseek-r1-distill-qwen-14b'); assert adv.preamble_recommendation == 'off'; print('WHEEL_SMOKE_OK', ce.__version__, 'models=', len(models))"
 
       - name: Publish distributions to PyPI via Trusted Publishing
         uses: pypa/gh-action-pypi-publish@release/v1
