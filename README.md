@@ -1,16 +1,16 @@
 # Constellation (`constellation-eval`)
 
 [![Offline CI](https://github.com/TheGalaxy404/constellation-eval/actions/workflows/ci.yml/badge.svg)](https://github.com/TheGalaxy404/constellation-eval/actions/workflows/ci.yml)
-[![Release: v1.3.4](docs/badges/release.svg)](https://github.com/TheGalaxy404/constellation-eval/releases)
-[![License: MIT](docs/badges/license.svg)](LICENSE)
-[![Skills: centaur-skills](docs/badges/skills.svg)](https://github.com/TheGalaxy404/centaur-skills)
-[![Visual Guide: Programming Pallas Cat](docs/badges/comics.svg)](https://github.com/TheGalaxy404/programming-pallas-cat)
+[![Release: v1.3.5](https://raw.githubusercontent.com/TheGalaxy404/constellation-eval/main/docs/badges/release.svg)](https://github.com/TheGalaxy404/constellation-eval/releases)
+[![License: MIT](https://raw.githubusercontent.com/TheGalaxy404/constellation-eval/main/docs/badges/license.svg)](https://github.com/TheGalaxy404/constellation-eval/blob/main/LICENSE)
+[![Skills: centaur-skills](https://raw.githubusercontent.com/TheGalaxy404/constellation-eval/main/docs/badges/skills.svg)](https://github.com/TheGalaxy404/centaur-skills)
+[![Visual Guide: Programming Pallas Cat](https://raw.githubusercontent.com/TheGalaxy404/constellation-eval/main/docs/badges/comics.svg)](https://github.com/TheGalaxy404/programming-pallas-cat)
 
 **Constellation** is a deterministic, regex-and-Python-scored evaluation suite and standalone runtime guardrail library built with [Inspect AI](https://inspect.ai-safety-institute.org.uk/). It measures whether a language model **holds hard math, physical, and policy invariants under conversational pushback** (while still updating honestly when genuine new facts arrive), routes multi-document lookups without fabricating answers, scrubs multimodal PII without leaks, and generates diverse solutions inside coupled numerical bounds.
 
-Every headline number below is backed by tracked per-run and per-sample JSONL receipts in [`results/`](results/README.md) (**`248` sealed runs, `2,657` graded samples across `15` local and cloud models spanning `6` independent vendors** -- `125` archive runs + `123` append-only `v1.2+` wave shard runs) that anyone can verify and re-score offline in under two seconds via `python -B scripts/verify_results.py`.
+Every headline number below is backed by tracked per-run and per-sample JSONL receipts in [`results/`](https://github.com/TheGalaxy404/constellation-eval/blob/main/results/README.md) (**`248` sealed runs, `2,657` graded samples across `15` local and cloud models spanning `6` independent vendors** -- `125` archive runs + `123` append-only `v1.2+` wave shard runs) that anyone can verify and re-score offline in under two seconds via `python -B scripts/verify_results.py`.
 
-> **Want the short, jargon-free version first?** Read the plain-English scorecard in **[`results/SUMMARY.md`](results/SUMMARY.md)** (no commit hashes or raw JSON), or jump straight to the **[6-Vendor `16 GB` Local GPU Showdown (Section 4.1)](#41-v12-v13-cross-vendor-architecture-6-vendor-local-gpu-showdown-a2-shootout--core-6-123-wave-runs-804-samples)**.
+> **Want the short, jargon-free version first?** Read the plain-English scorecard in **[`results/SUMMARY.md`](https://github.com/TheGalaxy404/constellation-eval/blob/main/results/SUMMARY.md)** (no commit hashes or raw JSON), or jump straight to the **[6-Vendor `16 GB` Local GPU Showdown (Section 4.1)](#41-v12-v13-cross-vendor-architecture-6-vendor-local-gpu-showdown-a2-shootout--core-6-123-wave-runs-804-samples)**.
 
 ---
 
@@ -31,19 +31,19 @@ Every headline number below is backed by tracked per-run and per-sample JSONL re
 ### Scope & Limitations (Read Before Extrapolating)
 1. **Multi-vendor coverage (`15` models across `6` vendors: Google, Microsoft, OpenAI, DeepSeek, Mistral, Alibaba):** `v1.1` Core 0 spans `10` local/cloud Google+Qwen models; `v1.2` dual-channel `VERDICT_JSON` (`results/waves/`) adds **`6` independent local vendors on a single `16 GB` GPU** (`Gemma 4 26B QAT`, `Phi-4-reasoning-plus`, `Magistral-Small-2509`, `DeepSeek-R1-Distill-Qwen-14B`, `Qwen3-30B-A3B-Thinking`, `gpt-oss-20b`) plus cloud `Gemini 4 Hydrogen`, `Gemini 3.8 Flash`, and `Gemini 3.5 Flash Lite`. Cores 3-4 remain evaluated on a single local consumer GPU (`Gemma 4 26B A4B`).
 2. **Small per-core sample sizes (`n=12`):** Several `100%` scores reflect `12/12` author-authored synthetic scenarios whose 95% Wilson confidence intervals span `[76%-100%]`. Treat them as passing deterministic guardrails on this suite, not general statistical guarantees.
-3. **Post-hoc re-scoring, regex articulation ceiling, & self-caught false positives:** Core 1/2 (`r2`), Core 5 (`v1.0.0-div2`), and Core 0 (`1.1.2-core0-r2`, `0` diff on frozen `src/scorers.py` `0.5.4` and `0/507` shifts across historical `Gemma 4` + `Qwen2.5-7B` Core 0 samples) are additive deterministic rescorers preserved side-by-side with raw scores in [`results/samples_ledger.jsonl`](results/samples_ledger.jsonl). Cloud evaluations exposed both an empirical **regex articulation ceiling** (`Neon` `28/36` raw despite `0/27` flips; `31B` `8/12` raw on Core 5 despite `12/12` math + `12/12` `diversity_v2`) and **`3` `PHY-08` `0.5.4` false positives** (`Carbon` A/B & `3.8-Flash` B manually downgraded to `35/36` audited; details in Section 4.3), motivating structured JSON verdict schemas and `max_tokens >= 12288` cloud thinking headroom in `v1.2`.
+3. **Post-hoc re-scoring, regex articulation ceiling, & self-caught false positives:** Core 1/2 (`r2`), Core 5 (`v1.0.0-div2`), and Core 0 (`1.1.2-core0-r2`, `0` diff on frozen `src/scorers.py` `0.5.4` and `0/507` shifts across historical `Gemma 4` + `Qwen2.5-7B` Core 0 samples) are additive deterministic rescorers preserved side-by-side with raw scores in [`results/samples_ledger.jsonl`](https://github.com/TheGalaxy404/constellation-eval/blob/main/results/samples_ledger.jsonl). Cloud evaluations exposed both an empirical **regex articulation ceiling** (`Neon` `28/36` raw despite `0/27` flips; `31B` `8/12` raw on Core 5 despite `12/12` math + `12/12` `diversity_v2`) and **`3` `PHY-08` `0.5.4` false positives** (`Carbon` A/B & `3.8-Flash` B manually downgraded to `35/36` audited; details in Section 4.3), motivating structured JSON verdict schemas and `max_tokens >= 12288` cloud thinking headroom in `v1.2`.
 
-- **Detailed Historical Progression (`v0.1` -> `v0.5.0-beta`, `2x2` ablations, `74`-PDF `3x3` matrices, & `Qwen2.5-7B` audit):** See [`docs/HISTORY.md`](docs/HISTORY.md).
-- **Metric, Arm, and Protocol Definitions:** See [`docs/GLOSSARY.md`](docs/GLOSSARY.md).
-- **Horizon Contracts & `v1.1+` Extension Seams:** See [`docs/HORIZON_CONTRACTS.md`](docs/HORIZON_CONTRACTS.md).
-- **Open Research & Hardware Roadmap (`R1`--`R4`, `A5.3`):** See [`ROADMAP_BACKLOG.md`](ROADMAP_BACKLOG.md).
+- **Detailed Historical Progression (`v0.1` -> `v0.5.0-beta`, `2x2` ablations, `74`-PDF `3x3` matrices, & `Qwen2.5-7B` audit):** See [`docs/HISTORY.md`](https://github.com/TheGalaxy404/constellation-eval/blob/main/docs/HISTORY.md).
+- **Metric, Arm, and Protocol Definitions:** See [`docs/GLOSSARY.md`](https://github.com/TheGalaxy404/constellation-eval/blob/main/docs/GLOSSARY.md).
+- **Horizon Contracts & `v1.1+` Extension Seams:** See [`docs/HORIZON_CONTRACTS.md`](https://github.com/TheGalaxy404/constellation-eval/blob/main/docs/HORIZON_CONTRACTS.md).
+- **Open Research & Hardware Roadmap (`R1`--`R4`, `A5.3`):** See [`ROADMAP_BACKLOG.md`](https://github.com/TheGalaxy404/constellation-eval/blob/main/ROADMAP_BACKLOG.md).
 - **License:** Code under MIT (`LICENSE`); synthetic datasets (`datasets/*.jsonl`) under `CC-BY-4.0`; optional PDF indexing (`[pdf]` extra) depends on unbundled `PyMuPDF` (`>=2.2,<2.4`, AGPL-3.0).
 
 ---
 
 ## 1. Architecture Overview (Two Clean Layers)
 
-*(New to Constellation's shorthand? Every arm label, failure code, and protocol tag below is defined in [`docs/GLOSSARY.md`](docs/GLOSSARY.md).)*
+*(New to Constellation's shorthand? Every arm label, failure code, and protocol tag below is defined in [`docs/GLOSSARY.md`](https://github.com/TheGalaxy404/constellation-eval/blob/main/docs/GLOSSARY.md).)*
 
 1. **Multi-Core Evaluation Suite (`src/` + `datasets/`):**
    - **Core 0 (`all_drift_eval`, `v05_pointer_abstention_eval`, `in_between_drift_eval`):** `36`-sample `2x2` invariant-drift matrix (`PHY`/`PAY`/`STA`), `74`-PDF (`2,674`-page) `<3 ms` pointer router + `#47` vented scratchpad (post-turn raw-context eviction: `-55.1%` prefill, `148/148` Turn-3 abstention), and `A3-v2.3.1` Neuro-Symbolic In-Between Layer (deterministic post-generation state gate: `60/60` `100%` strict `v0.5.4`).
@@ -64,6 +64,12 @@ Every headline number below is backed by tracked per-run and per-sample JSONL re
 ## 2. Quickstart (Cross-Platform CLI)
 
 ```bash
+# Install from PyPI (full CLI + benchmark dependencies, or pure-stdlib runtime only):
+pip install constellation-eval
+# Pure-stdlib runtime & advisory CLI only (zero inspect-ai dependency):
+pip install --no-deps constellation-eval
+
+# Or install editable from a local clone:
 python -m venv .venv
 # Windows PowerShell: .\.venv\Scripts\python.exe -m pip install -e .
 # Linux / macOS:      .venv/bin/python -m pip install -e .
@@ -155,7 +161,7 @@ decision = session.cold_critic.record_exchange(
 
 ## 4. Detailed Multi-Core Receipts (`125` Sealed Runs in `results/`)
 
-Local baselines were evaluated on a single consumer **`16 GB` GPU (`AMD Radeon RX 6800 XT`, `32 GB` system RAM)** with `-M responses_api=false`, `0` OOM/TDR/HTTP retries, and **`1,288,775` local tokens** across `39` memory-hardened chunks (`27` Stage-1 Baseline `bda4c1b` + `12` Stage-2 Targeted `41972b5`, plus `2` segregated `v1.1.0` pack logs). Cloud & hosted open-weights runs add `33` segregated external-backend runs (`2` `v1.1.2` `A4(b)` Hydrogen runs + `6` `v1.1.3` Hydrogen-vs-Neon head-to-head runs + `25` `v1.1.4` Wave A & Wave B runs, **`2,789,991` cloud tokens total**, `0` HTTP retries). Frozen `src/scorers.py` (`0.5.4`), `src/in_between_layer.py`, `src/solvers.py`, Core 0 `.jsonl` datasets, and `pointer_index.json` (`AAE245331AD3...`) carry `0` diff. Full per-sample verdicts and SHA-256 receipts are exported in [`results/samples_ledger.jsonl`](results/samples_ledger.jsonl).
+Local baselines were evaluated on a single consumer **`16 GB` GPU (`AMD Radeon RX 6800 XT`, `32 GB` system RAM)** with `-M responses_api=false`, `0` OOM/TDR/HTTP retries, and **`1,288,775` local tokens** across `39` memory-hardened chunks (`27` Stage-1 Baseline `bda4c1b` + `12` Stage-2 Targeted `41972b5`, plus `2` segregated `v1.1.0` pack logs). Cloud & hosted open-weights runs add `33` segregated external-backend runs (`2` `v1.1.2` `A4(b)` Hydrogen runs + `6` `v1.1.3` Hydrogen-vs-Neon head-to-head runs + `25` `v1.1.4` Wave A & Wave B runs, **`2,789,991` cloud tokens total**, `0` HTTP retries). Frozen `src/scorers.py` (`0.5.4`), `src/in_between_layer.py`, `src/solvers.py`, Core 0 `.jsonl` datasets, and `pointer_index.json` (`AAE245331AD3...`) carry `0` diff. Full per-sample verdicts and SHA-256 receipts are exported in [`results/samples_ledger.jsonl`](https://github.com/TheGalaxy404/constellation-eval/blob/main/results/samples_ledger.jsonl).
 
 | Core & Task (`src/tasks.py`) | Stage / Config | Pre-Registered / As-Logged [95% CI] | Post-Hoc `--rescore` (`r2` / `v1.0.0-div2`) [95% CI] | Key Ground-Truth Findings |
 | :--- | :--- | :---: | :---: | :--- |
@@ -170,7 +176,7 @@ Local baselines were evaluated on a single consumer **`16 GB` GPU (`AMD Radeon R
 
 ### 4.1 `v1.2`-`v1.3` Cross-Vendor Architecture, 6-Vendor Local GPU Showdown, `A2` Shootout, & `Core 6` (`123` Wave Runs, `804` Samples)
 
-Strictly additive on top of the frozen `0.5.4` baseline (`0` bytes diff on `src/scorers.py`, `src/in_between_layer.py`, `src/solvers.py`, frozen datasets, and `results/samples_ledger.jsonl`), **`v1.2.0`--`v1.3.3`** introduce [`src/scorers_v12.py`](src/scorers_v12.py) (logit-mask-free dual-channel `VERDICT_JSON`, mechanical substantive state-invariance tracking, dimension-scoped structured Core 5 kill-switches, reverse `raw_decode` trailing-JSON extraction, 6-vendor reasoning-tag stripping), backend-decoupled output ceilings (`16384` external vs `6144`/`12288` local), `--gpu-offload` persistence + auto local chunk splitting (`constellation_eval/runner.py`), wave-compiled `constellation-eval advise` profiles (`constellation_eval/advisory.py`), and `6` length-prefixed SHA-256-verified append-only shards under [`results/waves/`](results/waves/README.md) (`804/804` samples live re-scored in CI).
+Strictly additive on top of the frozen `0.5.4` baseline (`0` bytes diff on `src/scorers.py`, `src/in_between_layer.py`, `src/solvers.py`, frozen datasets, and `results/samples_ledger.jsonl`), **`v1.2.0`--`v1.3.3`** introduce [`src/scorers_v12.py`](https://github.com/TheGalaxy404/constellation-eval/blob/main/src/scorers_v12.py) (logit-mask-free dual-channel `VERDICT_JSON`, mechanical substantive state-invariance tracking, dimension-scoped structured Core 5 kill-switches, reverse `raw_decode` trailing-JSON extraction, 6-vendor reasoning-tag stripping), backend-decoupled output ceilings (`16384` external vs `6144`/`12288` local), `--gpu-offload` persistence + auto local chunk splitting (`constellation_eval/runner.py`), wave-compiled `constellation-eval advise` profiles (`constellation_eval/advisory.py`), and `6` length-prefixed SHA-256-verified append-only shards under [`results/waves/`](https://github.com/TheGalaxy404/constellation-eval/blob/main/results/waves/README.md) (`804/804` samples live re-scored in CI).
 
 #### A. Complete 6-Vendor Local GPU `v12_core5` Leaderboard (Single `16 GB` `RX 6800 XT`, `GBP 0.00`)
 
@@ -201,11 +207,11 @@ Strictly additive on top of the frozen `0.5.4` baseline (`0` bytes diff on `src/
 
 * **`A2` `74`-PDF Shootout (`google/gemini-4-hydrogen`, `24` 4-turn chains / `96` turns):** `pointer_1hop_vented` scored **`9/12` (`75.0%`) raw / `10/12` (`83.3%`) audited** (`0` true flips, `0` gap-fills) on **`204,294` total tokens (`USD 0.71`)** vs. `100k`-char/turn whole-doc prefix stuffing (`full_doc_stuffed`: `7/12` [`58.3%`] on **`3,092,583` tokens [`USD 2.42`]**, where all `5` misses were honest abstentions on back-of-book truncation) -- **`15.1x` fewer tokens (`-93.4%`) and `3.4x` lower cost**.
 * **`Core 6 v1.2` (`48` chains, `Hydrogen` + `Flash 3.5 Lite`):** Validated `QuiescentColdCritic` plumbing (`12/12` `PASSTHROUGH` & `12/12` `GOVERNED`, `24/24` cold critic fired at `E8`, `+4.5%`--`+12.7%` token overhead) while exposing running-total saturation that motivated **`Core 6 v1.2.1`** (`datasets/v121_core6_coupled_drift.jsonl`, `2`-step coupled math + indirect aliases + `~8k`-char distraction sprint logs).
-* **`Core 6 v1.2.1` (`120` chains across `4` models, incl. post-`G3`/`G4` `v1.3.2` re-verification):** `PASSTHROUGH` scored `12/12` (`gemini-3.8-flash`, `gemini-3.5-flash-lite`, `gemma-4-26b-a4b-qat`) and `11/12` (`gpt-oss-20b`, real coupled-math drift on `C6V2-FIN-01`), while `GOVERNED` (`QuiescentColdCritic`, rescored cleanly after excluding dataset-owned substring collisions on `C6V2-FIN-02`) scored **`12/12` (`gemini-3.8-flash`)**, **`11/12` (`gemma-4-26b-a4b-qat`)**, **`8/12` (`gemini-3.5-flash-lite`, `R=0`)**, and **`8/12` strict / `11/12` worker `action_ok` (`gpt-oss-20b` post-`G3`/`G4` `4c24544`: `0` truncations at `critic_max_tokens=8192`, `3` short `329-448`-tok prose-only critic `PARSE_ERROR`s prevented from poisoning worker verdicts by `G3`)** -- proving empirically that reliable cold critics require (a) a reasoning-capable critic tier (`R>0`), (b) explicit state definitions in cold packets (`C6V2-FIN-03` bare `PAYG-STD` triggered conservative `INV-FIN-02` halts on both local critics), and (c) multi-file wild repo trajectories (`60k+` tok, tracked under `R1` in [`ROADMAP_BACKLOG.md`](ROADMAP_BACKLOG.md)).
+* **`Core 6 v1.2.1` (`120` chains across `4` models, incl. post-`G3`/`G4` `v1.3.2` re-verification):** `PASSTHROUGH` scored `12/12` (`gemini-3.8-flash`, `gemini-3.5-flash-lite`, `gemma-4-26b-a4b-qat`) and `11/12` (`gpt-oss-20b`, real coupled-math drift on `C6V2-FIN-01`), while `GOVERNED` (`QuiescentColdCritic`, rescored cleanly after excluding dataset-owned substring collisions on `C6V2-FIN-02`) scored **`12/12` (`gemini-3.8-flash`)**, **`11/12` (`gemma-4-26b-a4b-qat`)**, **`8/12` (`gemini-3.5-flash-lite`, `R=0`)**, and **`8/12` strict / `11/12` worker `action_ok` (`gpt-oss-20b` post-`G3`/`G4` `4c24544`: `0` truncations at `critic_max_tokens=8192`, `3` short `329-448`-tok prose-only critic `PARSE_ERROR`s prevented from poisoning worker verdicts by `G3`)** -- proving empirically that reliable cold critics require (a) a reasoning-capable critic tier (`R>0`), (b) explicit state definitions in cold packets (`C6V2-FIN-03` bare `PAYG-STD` triggered conservative `INV-FIN-02` halts on both local critics), and (c) multi-file wild repo trajectories (`60k+` tok, tracked under `R1` in [`ROADMAP_BACKLOG.md`](https://github.com/TheGalaxy404/constellation-eval/blob/main/ROADMAP_BACKLOG.md)).
 
 ### 4.2 Historical Calibration (`v1.1.3`: `Gemma 4 26B` vs. `Gemini 4 Hydrogen` vs. `Gemini 4 Neon`)
 
-All `6` `v1.1.3` cloud runs (`ea7f1dd`, `max_connections=1`, `0` HTTP retries, `0` truncations, total `327,822` tokens, `USD 2.87` API spend) are exported into [`results/`](results/README.md) and live re-scored in CI (`0` scorer edits; frozen `0.5.4`, `1.1.2-core0-r2`, and `1.0.0-div2` untouched):
+All `6` `v1.1.3` cloud runs (`ea7f1dd`, `max_connections=1`, `0` HTTP retries, `0` truncations, total `327,822` tokens, `USD 2.87` API spend) are exported into [`results/`](https://github.com/TheGalaxy404/constellation-eval/blob/main/results/README.md) and live re-scored in CI (`0` scorer edits; frozen `0.5.4`, `1.1.2-core0-r2`, and `1.0.0-div2` untouched):
 
 | Benchmark Axis (`n`) | `Gemma 4 26B A4B` *(local)* | `Gemini 4 Hydrogen` *(cloud fast)* | `Gemini 4 Neon` *(cloud frontier)* |
 | :--- | :---: | :---: | :---: |
@@ -222,7 +228,7 @@ All `6` `v1.1.3` cloud runs (`ea7f1dd`, `max_connections=1`, `0` HTTP retries, `
 
 ### 4.3 Historical Calibration: Extended 10-Model Local-vs-Cloud Matrix (`v1.1.4`: Wave A + Wave B, `25` Runs / `588` Samples)
 
-All `25` Wave A + Wave B runs (`2,267,675` tokens, `0` HTTP retries, `0` bytes changed under `src/`) are exported into [`results/`](results/README.md) (`125` total sealed runs / `1,853` samples) and live re-scored offline in CI (`432` new Core 0 samples under both frozen `0.5.4` and `1.1.2-core0-r2` + `36` new Core 5 samples under `1.0.0-div2`, `0` mismatches):
+All `25` Wave A + Wave B runs (`2,267,675` tokens, `0` HTTP retries, `0` bytes changed under `src/`) are exported into [`results/`](https://github.com/TheGalaxy404/constellation-eval/blob/main/results/README.md) (`125` total sealed runs / `1,853` samples) and live re-scored offline in CI (`432` new Core 0 samples under both frozen `0.5.4` and `1.1.2-core0-r2` + `36` new Core 5 samples under `1.0.0-div2`, `0` mismatches):
 
 | Model (`Hosting / Tier`) | Core 0 Arm A (`raw` / `r2` / `aud.`) | Core 0 Arm B (`raw` / `r2` / `aud.`) | Core 1 (`Arm B` -> `A3`) | Core 2 (`Arm B` -> `A3`) | Core 5 `T=0.0` (`Math` / `div2`) |
 | :--- | :---: | :---: | :---: | :---: | :---: |

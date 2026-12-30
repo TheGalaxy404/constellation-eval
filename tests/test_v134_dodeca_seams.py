@@ -64,13 +64,13 @@ class TestV134VerdictStdlibSeam(unittest.TestCase):
             check=False,
         )
         self.assertEqual(proc.returncode, 0, msg=proc.stderr + proc.stdout)
-        self.assertIn("VERDICT_ISOLATION_OK 1.3.4", proc.stdout)
+        self.assertIn("VERDICT_ISOLATION_OK 1.3.5", proc.stdout)
 
     def test_identity_parity_with_v12_scorers_and_solvers(self) -> None:
         import src.scorers_v12 as scorers_v12
         import src.v12_solvers as v12_solvers
 
-        self.assertEqual(__version__, "1.3.4")
+        self.assertEqual(__version__, "1.3.5")
         self.assertIs(scorers_v12.strip_thinking_blocks, strip_thinking_blocks)
         self.assertIs(scorers_v12.extract_verdict_json, extract_verdict_json)
         self.assertIs(scorers_v12.extract_critic_json, extract_critic_json)

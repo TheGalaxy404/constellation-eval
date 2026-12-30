@@ -175,7 +175,7 @@ class TestV130EmpiricalProfilesAndAdvisory(unittest.TestCase):
             check=False,
         )
         self.assertEqual(proc.returncode, 0, msg=proc.stderr + proc.stdout)
-        self.assertIn("ISOLATION_OK 1.3.4", proc.stdout)
+        self.assertIn("ISOLATION_OK 1.3.5", proc.stdout)
 
 
 class TestV130HarnessStackConfigAndGuards(unittest.TestCase):

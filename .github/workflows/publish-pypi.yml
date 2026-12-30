@@ -1,0 +1,49 @@
+name: Publish to PyPI
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+jobs:
+  build-and-publish:
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+      contents: read
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Install build and verification tools
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[pdf]" build twine
+
+      - name: Run offline suite, results, isolation, and unit verification
+        run: |
+          python -B -c "import sys, constellation_eval as ce; bad = [m for m in sys.modules if m == 'inspect_ai' or m.startswith('inspect_ai.')]; assert not bad, bad; print('ISOLATION_OK', ce.__version__)"
+          python -B scripts/validate_suite.py
+          python -B scripts/verify_results.py
+          python -B -m unittest discover -s tests -v
+
+      - name: Build sdist and wheel
+        run: python -B -m build
+
+      - name: Check distribution metadata with twine
+        run: python -B -m twine check --strict dist/*
+
+      - name: Smoke-test pure-stdlib wheel install (--no-deps)
+        run: |
+          python -m venv /tmp/wheel-smoke
+          /tmp/wheel-smoke/bin/pip install --no-deps dist/*.whl
+          /tmp/wheel-smoke/bin/python -B -c "import sys, constellation_eval as ce; bad = [m for m in sys.modules if m == 'inspect_ai' or m.startswith('inspect_ai.')]; assert not bad, bad; profs = ce.load_empirical_profiles(); assert len(profs) >= 15, len(profs); adv = ce.advise_model('deepseek-r1-distill-qwen-14b'); assert adv.preamble_recommendation == 'off'; print('WHEEL_SMOKE_OK', ce.__version__, 'profiles=', len(profs))"
+
+      - name: Publish distributions to PyPI via Trusted Publishing
+        uses: pypa/gh-action-pypi-publish@release/v1

@@ -59,7 +59,7 @@ from constellation_eval.verdict import (
     strip_thinking_blocks,
 )
 
-__version__ = "1.3.4"
+__version__ = "1.3.5"
 
 __all__ = [
     "__version__",
