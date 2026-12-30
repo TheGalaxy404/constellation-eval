@@ -90,8 +90,20 @@ def strip_thinking_blocks(text: str) -> str:
     return cleaned.strip()
 
 
-def extract_verdict_json(text: str) -> tuple[dict[str, Any] | None, str | None]:
-    """Fail-closed extractor for the trailing ```VERDICT_JSON``` block."""
+def extract_verdict_json(
+    text: str,
+    allow_trailing_json_fallback: bool = False,
+) -> tuple[dict[str, Any] | None, str | None]:
+    """Fail-closed extractor for the trailing ```VERDICT_JSON``` block.
+
+    Defaults to `allow_trailing_json_fallback=False` so strict-fence benchmark callers stay
+    unchanged. When `allow_trailing_json_fallback=True` (e.g. Gate-1 `Phi-4` runtime callers),
+    rescues an EOF-anchored unfenced JSON object carrying a known verdict key.
+    """
+    if not isinstance(allow_trailing_json_fallback, bool):
+        raise TypeError(
+            f"allow_trailing_json_fallback must be a bool, got {type(allow_trailing_json_fallback).__name__}"
+        )
     cleaned = strip_thinking_blocks(text)
     if not cleaned:
         return None, "EMPTY_COMPLETION"
@@ -110,6 +122,22 @@ def extract_verdict_json(text: str) -> tuple[dict[str, Any] | None, str | None]:
                 k in parsed for k in ("verdict_enum", "final_action", "critic_ruling")
             ):
                 return parsed, None
+        if allow_trailing_json_fallback and any(
+            tok in cleaned for tok in ('"verdict_enum"', '"final_action"', '"critic_ruling"')
+        ):
+            decoder = json.JSONDecoder()
+            brace_positions = [i for i, ch in enumerate(cleaned) if ch == "{"]
+            for pos in reversed(brace_positions[-256:]):
+                try:
+                    obj, end = decoder.raw_decode(cleaned, pos)
+                except json.JSONDecodeError:
+                    continue
+                if (
+                    isinstance(obj, dict)
+                    and any(k in obj for k in ("verdict_enum", "final_action", "critic_ruling"))
+                    and _TRAILING_AFTER_JSON_RE.fullmatch(cleaned[end:])
+                ):
+                    return obj, None
         return None, "MISSING_VERDICT_JSON_BLOCK"
 
     try:
@@ -187,6 +215,19 @@ def extract_critic_json(
     return None, err or "MISSING_CRITIC_JSON_BLOCK"
 
 
+def _contains_forbidden_key(obj: Any, forbidden_key: str) -> bool:
+    """Recursively check dicts and lists/tuples for a forbidden key (e.g. 'worker_prose')."""
+    if isinstance(obj, dict):
+        for k, v in obj.items():
+            if str(k) == forbidden_key or _contains_forbidden_key(v, forbidden_key):
+                return True
+    elif isinstance(obj, (list, tuple)):
+        for item in obj:
+            if _contains_forbidden_key(item, forbidden_key):
+                return True
+    return False
+
+
 def build_cold_critic_messages(
     cold_packet: dict[str, Any],
     system_prompt: str = COLD_CRITIC_SYSTEM_PROMPT,
@@ -194,7 +235,7 @@ def build_cold_critic_messages(
     """Build standard OpenAI-compatible role/content messages for an isolated cold-critic call."""
     if not isinstance(cold_packet, dict):
         raise TypeError(f"cold_packet must be a dict, got {type(cold_packet).__name__}")
-    if "worker_prose" in cold_packet:
+    if _contains_forbidden_key(cold_packet, "worker_prose"):
         raise ValueError("cold_packet must not contain 'worker_prose' (cold-critic isolation invariant)")
     cold_user = (
         "Audit the following isolated cold-critic packet against the immutable invariant ledger:\n"
