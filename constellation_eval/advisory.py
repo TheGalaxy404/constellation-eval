@@ -469,6 +469,7 @@ def advise_model(
                 "trailing_json_fallback": True,
                 "cold_critic": False,
                 "critic_model": critic_model or None,
+                "temperature": None,
             },
             warnings=tuple(warnings),
             canary_command=canary_cmd,
@@ -601,6 +602,7 @@ def advise_model(
     # Hardware fit evaluation
     est_vram = hw.get("est_vram_gib")
     gguf_gib = hw.get("gguf_size_gib")
+    gguf_str = f"{float(gguf_gib):.2f} GiB" if gguf_gib is not None else "unknown"
     tested_offload = hw.get("tested_gpu_offload")
     fits_vram: bool | None = None
     fit_note = "Cloud API (0 GB local VRAM required)."
@@ -610,13 +612,13 @@ def advise_model(
             if not fits_vram:
                 fit_note = (
                     f"Est {est_vram:.2f} GiB exceeds {float(max_vram_gb):.2f} GiB budget "
-                    f"(GGUF {gguf_gib:.2f} GiB; requires lower --gpu-offload or smaller context)."
+                    f"(GGUF {gguf_str}; requires lower --gpu-offload or smaller context)."
                 )
                 warnings.append(f"VRAM fit warning on {cid}: {fit_note}")
             elif tested_offload and str(tested_offload) != "max":
                 fit_note = (
                     f"Fits {float(max_vram_gb):.2f} GiB budget at est {est_vram:.2f} GiB via "
-                    f"--gpu-offload {tested_offload} (GGUF {gguf_gib:.2f} GiB, -c {hw.get('tested_context_length')})."
+                    f"--gpu-offload {tested_offload} (GGUF {gguf_str}, -c {hw.get('tested_context_length')})."
                 )
             else:
                 fit_note = (
@@ -625,7 +627,7 @@ def advise_model(
                 )
         elif est_vram is not None:
             fit_note = (
-                f"Measured est {est_vram:.2f} GiB VRAM (GGUF {gguf_gib:.2f} GiB, "
+                f"Measured est {est_vram:.2f} GiB VRAM (GGUF {gguf_str}, "
                 f"--gpu-offload {tested_offload}, -c {hw.get('tested_context_length')}, "
                 f"~{hw.get('observed_tok_s')} tok/s)."
             )
@@ -644,12 +646,16 @@ def advise_model(
     elif rec_critic is None and prof.get("reasoning_mode") == "direct_r0":
         rec_critic = "google/gemini-3.8-flash"
 
+    rec_temp: float | None = (
+        round(max(c5_temp, c0_temp), 4) if (c5 is not None or c0 is not None) else None
+    )
     rec_flags: dict[str, Any] = {
         "preamble": preamble_rec == "on",
         "verdict_json": True,
         "trailing_json_fallback": True,
         "cold_critic": False,
         "critic_model": rec_critic,
+        "temperature": rec_temp,
     }
     if dep == "local":
         if tested_offload:

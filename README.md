@@ -104,6 +104,8 @@ python -B scripts/export_summary.py --logs-dir reports/v111_cloud_runs/core0_log
 
 ## 3. Standalone Dual-Path Runtime Usage (`0` `inspect-ai` Dependency)
 
+For pure-stdlib runtime embedding in external tools (such as downstream MCP orchestrators importing `DualPathSession`, `advisory`, `verdict`, `memory`, or `cartridges` without evaluation dependencies), install with `pip install --no-deps constellation-eval` (or `pip install --no-deps -e .`).
+
 ```python
 from constellation_eval import (
     DualPathMode,
@@ -112,6 +114,11 @@ from constellation_eval import (
     HarnessStackConfig,
     QuiescentColdCritic,
     advise_model,
+    build_cold_critic_messages,
+    extract_critic_json,
+    extract_verdict_json,
+    format_cold_critic_banner,
+    strip_thinking_blocks,
 )
 
 # Optional read-only empirical advisory (never silently overrides user flags)

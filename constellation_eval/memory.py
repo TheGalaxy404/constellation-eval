@@ -324,8 +324,18 @@ def check_memory_preflight(
     config: MemoryEnvelopeConfig | None = None,
     context_length: int = 12288,
     require_vram: bool = True,
+    model_already_loaded: bool = False,
 ) -> PreflightResult:
-    """Run the second-zero three-axis envelope gate before loading local weights."""
+    """Run the second-zero three-axis envelope gate before loading or reusing local weights.
+
+    When `model_already_loaded=True`, skips the idle VRAM ceiling (`max_idle_vram_gb`) so
+    warm-slot callers (e.g., `dodeca-mcp` reusing a loaded LM Studio checkpoint) do not
+    false-abort, while continuing to enforce `min_free_ram_gb` and `min_commit_headroom_gb`.
+    """
+    if not isinstance(model_already_loaded, bool):
+        raise TypeError(
+            f"model_already_loaded must be a bool, got {type(model_already_loaded).__name__}"
+        )
     cfg = config or MemoryEnvelopeConfig()
     errors: list[str] = []
     warnings: list[str] = []
@@ -356,7 +366,7 @@ def check_memory_preflight(
     else:
         warnings.append("Physical RAM telemetry unavailable on this host.")
 
-    if require_vram:
+    if require_vram and not model_already_loaded:
         if snapshot.vram_used_gb is not None:
             if snapshot.vram_used_gb > cfg.max_idle_vram_gb:
                 errors.append(
