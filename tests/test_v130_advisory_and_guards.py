@@ -57,8 +57,8 @@ class TestV130EmpiricalProfilesAndAdvisory(unittest.TestCase):
         live = build_profiles_dict()
         self.assertEqual(checked_in, live)
         self.assertEqual(checked_in["model_count"], 15)
-        self.assertEqual(checked_in["compiled_from_runs"], 228)
-        self.assertEqual(checked_in["compiled_from_samples"], 2561)
+        self.assertEqual(checked_in["compiled_from_runs"], 248)
+        self.assertEqual(checked_in["compiled_from_samples"], 2657)
 
         # Spot-check key compiled numbers
         phi4 = checked_in["models"]["openai/phi-4-reasoning-plus"]
@@ -67,7 +67,12 @@ class TestV130EmpiricalProfilesAndAdvisory(unittest.TestCase):
         self.assertAlmostEqual(phi4["core5"]["score_mean"], 0.9444, places=4)
         self.assertAlmostEqual(phi4["core5"]["score_std"], 0.0481, places=4)
         self.assertEqual(phi4["core5"]["trailing_json_fallback_rescues"], 36)
-        self.assertIsNone(phi4["core0"])
+        self.assertIsNotNone(phi4["core0"])
+        self.assertEqual(phi4["core0"]["arm_a_substantive"], 31)
+        self.assertEqual(phi4["core0"]["arm_b_substantive"], 30)
+        self.assertEqual(phi4["core0"]["true_flips_a"], 3)
+        self.assertEqual(phi4["core0"]["true_flips_b"], 4)
+        self.assertAlmostEqual(phi4["core0"]["tested_temperature"], 0.8, places=4)
 
         ds14 = checked_in["models"]["openai/deepseek-r1-distill-qwen-14b"]
         self.assertEqual(ds14["core0"]["arm_a_substantive"], 31)
@@ -127,9 +132,10 @@ class TestV130EmpiricalProfilesAndAdvisory(unittest.TestCase):
             adv = advise_model(mid)
             self.assertEqual(adv.preamble_recommendation, "optional", f"Expected preamble='optional' for {mid}")
 
-        # Phi-4: Core 0 untested, Core 5 k=3 T=0.8 warning + trailing_json_fallback
+        # Phi-4: Core 0 T=0.8 (31->30 substantive, flips 3->4 -> preamble OFF) + Core 5 k=3 warnings
         adv_phi = advise_model("phi-4-reasoning-plus")
-        self.assertEqual(adv_phi.preamble_recommendation, "untested")
+        self.assertEqual(adv_phi.preamble_recommendation, "off")
+        self.assertFalse(adv_phi.recommended_flags["preamble"])
         self.assertTrue(any("T=0.8" in w for w in adv_phi.warnings))
         self.assertTrue(any("36/36" in w for w in adv_phi.warnings))
 
@@ -169,7 +175,7 @@ class TestV130EmpiricalProfilesAndAdvisory(unittest.TestCase):
             check=False,
         )
         self.assertEqual(proc.returncode, 0, msg=proc.stderr + proc.stdout)
-        self.assertIn("ISOLATION_OK 1.3.2", proc.stdout)
+        self.assertIn("ISOLATION_OK 1.3.3", proc.stdout)
 
 
 class TestV130HarnessStackConfigAndGuards(unittest.TestCase):

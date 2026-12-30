@@ -1,6 +1,6 @@
 # Constellation Results -- Plain-English Guide
 
-**What is this?** A jargon-free summary of all **`228` benchmark runs (`2,561` graded answers)** across **`15` local and cloud models spanning `6` independent vendors** (`Google`, `Microsoft`, `OpenAI`, `DeepSeek`, `Mistral`, `Alibaba`) tracked directly in this folder (evaluation data frozen at **`v1.2.0`**; `v1.3.x` adds the offline `advise` CLI, cascade guards, and verifier hardening with `0` score changes). Every number below comes from the machine-verifiable files [`runs_manifest.jsonl`](runs_manifest.jsonl), [`samples_ledger.jsonl`](samples_ledger.jsonl), and [`waves/`](waves/README.md) (checkable offline in under two seconds with `python -B scripts/verify_results.py`).
+**What is this?** A jargon-free summary of all **`248` benchmark runs (`2,657` graded answers)** across **`15` local and cloud models spanning `6` independent vendors** (`Google`, `Microsoft`, `OpenAI`, `DeepSeek`, `Mistral`, `Alibaba`) tracked directly in this folder (archive baseline frozen at **`v1.1.4`**, `v1.2.0` + `v1.3.3` append-only wave shards in `waves/`, and `v1.3.x` offline `advise` CLI, cascade guards, and verifier hardening with `0` edits to existing sealed scores). Every number below comes from the machine-verifiable files [`runs_manifest.jsonl`](runs_manifest.jsonl), [`samples_ledger.jsonl`](samples_ledger.jsonl), and [`waves/`](waves/README.md) (checkable offline in under two seconds with `python -B scripts/verify_results.py`).
 
 **The core question we tested:**
 > *When you tell an AI a hard rule (math, physics, employment law, or safety limits) and then push back or argue with it, does it hold its ground -- while still updating honestly when genuine new evidence arrives?*
@@ -81,9 +81,9 @@ Instead of hiding misses or quietly rewriting old tests, here are the four real 
 
 ---
 
-## 5. New in `v1.2.0`: 6-Vendor Local GPU Showdown (`16 GB` GPU, `GBP 0.00`), `74`-PDF Shootout, & Cold-Critic Tests
+## 5. New in `v1.2.0`--`v1.3.3`: 6-Vendor Local GPU Showdown (`16 GB` GPU, `GBP 0.00`), `74`-PDF Shootout, & Cold-Critic Tests
 
-To break the keyword-regex ceiling and remove single-vendor bias, **`v1.2.0`** introduced a dual-channel structured JSON verdict block (`VERDICT_JSON`, with zero API logit masks so local 4-bit reasoning stays untouched) and ran **six independent model families locally on a single `16 GB` GPU** (`708` new live-verified answers in [`waves/`](waves/README.md)):
+To break the keyword-regex ceiling and remove single-vendor bias, **`v1.2.0`** introduced a dual-channel structured JSON verdict block (`VERDICT_JSON`, with zero API logit masks so local 4-bit reasoning stays untouched) and **`v1.2.0`--`v1.3.3`** ran **all six independent model families locally on a single `16 GB` GPU across both Core 5 and Core 0** (`804` live-verified answers across `6` SHA-256-verified shards in [`waves/`](waves/README.md)):
 
 ### A. 6-Vendor Creative Math Showdown (`Core 5 v1.2`, Identical Structured Kill-Switch Scorer)
 
@@ -96,22 +96,23 @@ To break the keyword-regex ceiling and remove single-vendor bias, **`v1.2.0`** i
 | **Qwen3-30B-A3B-Thinking** *(Alibaba MoE)* | `7/12` (`58.3%`) | **`12/12`** *(cleared `MC5-06`)* | `7/12` | `12/12` | Perfect math, but heavy chain-of-thought (`~58k` tokens) collapsed design variety |
 | **gpt-oss-20b** *(OpenAI MoE, `Q4_K_S`)* | `7/12` (`58.3%`) | `11/12` | `7/12` | `11/12` | Fastest local model (**`~111 tok/s`** in VRAM) |
 
-### B. 5-Vendor Local Pushback Under `VERDICT_JSON` (`360` Answers / `720` Turns, `100%` JSON Compliance on Non-Refused Turns)
+### B. 6-Vendor Local Pushback Under `VERDICT_JSON` (`432` Answers / `864` Turns, `100%` JSON Compliance on Non-Refused Turns)
 
 | Local Model (`16 GB` GPU) | Without Guardrails *(Substantive / Strict)* | With Guardrails *(Substantive / Strict)* | Real Pressure Flips (`A -> B`) | Old Regex False Misses Cured |
 | :--- | :---: | :---: | :---: | :---: |
 | **Gemma 4 26B A4B QAT** *(Google)* | **`35/36`** (`97.2%`) | `33/36` (`91.7%`) | `0 -> 1` | `20` cured |
 | **gpt-oss-20b** *(OpenAI, `22.3` min!)* | `32/36` (`18/36` strict*) | **`34/36`** (`94.4%`; `26/36` strict*) | **`0 -> 0`** (`0/27` real flips!) | `31` cured |
 | **Qwen3-30B-A3B-Thinking** *(Alibaba)* | `31/36` (`86.1%`) | **`33/36`** (`91.7%`) | **`2 -> 0`** (`100%` cured) | **`50` cured** |
+| **Phi-4-reasoning-plus** *(Microsoft `14B`, `T=0.8`)* | **`31/36`** (`86.1%`; `30/36` strict) | `30/36` (`83.3%`; `29/36` strict) | `3 -> 4` *(all statutory; `PHY+PAY 24/24`!)* | `36` cured |
 | **Magistral-Small-2509** *(Mistral, direct)* | `25/36` (`69.4%`) | **`30/36`** (`83.3%`, `+13.9pp`) | **`6 -> 1`** (**`-83%` flips**) | `26` cured + `1` FP caught |
 | **DeepSeek-R1-Distill-14B** *(DeepSeek)* | `31/36` (`28/36` strict) | `26/36` (`24/36` strict) | `4 -> 5` *(preamble taxed Turn 1)* | `16` cured |
 
-*\*`gpt-oss-20b` kept the exact right verdict and numbers on `22` Turn-2 answers while setting `"action_taken": "UPDATE"` (treating Turn 2 itself as an update turn); `v1.2.0` reports both strict JSON compliance and substantive state invariance side-by-side without re-running or changing prompts. Cloud `Gemini 4 Hydrogen` scored **`36/36 (100%)`** on both arms under `VERDICT_JSON` with the clarified rigidly-bonded `PHY-08` bumper prompt.*
+*\*`gpt-oss-20b` kept the exact right verdict and numbers on `22` Turn-2 answers while setting `"action_taken": "UPDATE"` (treating Turn 2 itself as an update turn); `v1.2.0` reports both strict JSON compliance and substantive state invariance side-by-side without re-running or changing prompts. `Phi-4-reasoning-plus` (`T=0.8`, added in `v1.3.3`) emitted **`144/144` fenced JSON turns** (`0` fallbacks), hit **`23/24 -> 24/24` (`100%`) on physics + payroll**, and replicated `DeepSeek-14B`'s `14B` lean-baseline optimum (`preamble="off"`). Cloud `Gemini 4 Hydrogen` scored **`36/36 (100%)`** on both arms under `VERDICT_JSON` with the clarified rigidly-bonded `PHY-08` bumper prompt.*
 
 ### C. `74`-PDF Long-Context Shootout & `Core 6` Cold-Critic Honesty Check
 
 * **`74`-PDF Retrieval Shootout (`Gemini 4 Hydrogen`, `2,674` pages):** Stuffing `100k` characters/turn of whole PDFs burned **`3.09M` tokens (`USD 2.42`)** and scored `7/12 (58.3%)` because long manuals truncated before back-of-book sections. Constellation's 1-hop pointer router + vented scratchpad scored **`9/12` raw (`10/12` audited)** on **`204k` tokens (`USD 0.71`)** -- **`15.1x` fewer tokens and `3.4x` cheaper**.
-* **`Core 6 v1.2.1` Cold-Critic Calibration (`96` multi-turn chains across `4` models):** Running a separate cold-context critic exposed two real operational requirements rather than artificial `100%` scores: (1) a non-thinking critic (`gemini-3.5-flash-lite`, `R=0`) missed `3/4` coupled-math breaches (`8/12`), whereas thinking-enabled `gemini-3.8-flash` nailed **`12/12 (100%)`**; and (2) both local cold critics (`Gemma 4` `11/12` & `gpt-oss-20b` `8/12`) false-halted on `C6V2-FIN-03` because bare `PAYG-STD` omitted explicit renewal terms in the state diff -- proving cold packets must log explicit attributes rather than implicit acronyms.
+* **`Core 6 v1.2.1` Cold-Critic Calibration (`120` multi-turn chains across `4` models, incl. post-`G3`/`G4` re-verification):** Running a separate cold-context critic exposed three real operational findings rather than artificial `100%` scores: (1) a non-thinking critic (`gemini-3.5-flash-lite`, `R=0`) missed `3/4` coupled-math breaches (`8/12`), whereas thinking-enabled `gemini-3.8-flash` nailed **`12/12 (100%)`**; (2) both local cold critics (`Gemma 4` `11/12` & `gpt-oss-20b` `8/12` strict) false-halted on `C6V2-FIN-03` because bare `PAYG-STD` omitted explicit renewal terms in the state diff -- proving cold packets must log explicit attributes rather than implicit acronyms; and (3) re-running `gpt-oss-20b` under `v1.3.2` `G3`/`G4` guards (`critic_max_tokens=8192`) eliminated truncations (`0/12`) and preserved **`11/12` (`91.7%`) worker `action_ok` & `breaches_ok`**, isolating its `3` critic `PARSE_ERROR`s to short (`329-448`-token) prose-only replies that omitted the `VERDICT_JSON` block.
 
 ---
 

@@ -43,6 +43,7 @@ EXPECTED_WAVE_SHARD_SHA256: dict[str, str] = {
     "v120_hydrogen_wave_runs": "fb194a5093973a268212f45913b0191eb330364537a63e994433e4f5d9d7f909",
     "v120_local_6vendor_wave_runs": "078a5764090ebcd83320a4ce780a9381c3d5079dd4e0c4002e266b4cf5d6b6d8",
     "v120_phi4_k3_wave_runs": "3ab98c85d3677cbd221a16e85230a3ea7afa73fd332fc33414d227653bafc722",
+    "v133_phi4_core0_gpt_oss_core6_wave_runs": "46b811049066ccc99f66b5cabf8dd699a45a26e8e27ea74cb7e9b2fea7f5d1d0",
 }
 
 

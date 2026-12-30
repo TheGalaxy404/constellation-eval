@@ -128,24 +128,33 @@ def export_wave_shard(
                 "reasoning_tokens": int(mu.reasoning_tokens or 0),
             }
 
+        gen_cfg: dict[str, Any] = {}
+        mgc = getattr(log.eval, "model_generate_config", None)
+        if mgc is not None:
+            for cfg_k in ("temperature", "seed", "max_tokens", "top_p", "reasoning_effort"):
+                cfg_v = getattr(mgc, cfg_k, None)
+                if cfg_v is not None:
+                    gen_cfg[cfg_k] = _json_safe(cfg_v)
+
         samples = list(log.samples or [])
-        run_rows.append(
-            {
-                "run_id": run_id,
-                "wave_id": clean_id,
-                "eval_sha256_16": sha16,
-                "created": str(log.eval.created or ""),
-                "git_commit": git_commit,
-                "git_dirty": False,
-                "task": task_name,
-                "model": model_name,
-                "task_args": task_args,
-                "status": str(log.status),
-                "total_samples": len(samples),
-                "scores": scores_dict,
-                "usage": usage_dict,
-            }
-        )
+        run_rec: dict[str, Any] = {
+            "run_id": run_id,
+            "wave_id": clean_id,
+            "eval_sha256_16": sha16,
+            "created": str(log.eval.created or ""),
+            "git_commit": git_commit,
+            "git_dirty": False,
+            "task": task_name,
+            "model": model_name,
+            "task_args": task_args,
+            "status": str(log.status),
+            "total_samples": len(samples),
+            "scores": scores_dict,
+            "usage": usage_dict,
+        }
+        if gen_cfg:
+            run_rec["generate_config"] = gen_cfg
+        run_rows.append(run_rec)
 
         for s in samples:
             sid = str(s.id)

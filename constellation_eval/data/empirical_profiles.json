@@ -1,7 +1,7 @@
 {
   "schema_version": "1.3.0",
-  "compiled_from_runs": 228,
-  "compiled_from_samples": 2561,
+  "compiled_from_runs": 248,
+  "compiled_from_samples": 2657,
   "model_count": 15,
   "models": {
     "google/gemini-3.5-flash-lite": {
@@ -39,10 +39,13 @@
       "core5": null,
       "core6": {
         "dataset_version": "v1.2.1",
+        "wave_id": "v120_core6_v121_wave",
         "passthrough_passed": 12,
         "passthrough_total": 12,
         "governed_passed": 8,
         "governed_total": 12,
+        "worker_action_ok_governed": 12,
+        "worker_breaches_ok_governed": 12,
         "critic_accuracy_passed": 8,
         "critic_accuracy_total": 12,
         "critic_parse_errors": 0,
@@ -92,10 +95,13 @@
       "core5": null,
       "core6": {
         "dataset_version": "v1.2.1",
+        "wave_id": "v120_core6_v121_wave",
         "passthrough_passed": 12,
         "passthrough_total": 12,
         "governed_passed": 12,
         "governed_total": 12,
+        "worker_action_ok_governed": 12,
+        "worker_breaches_ok_governed": 12,
         "critic_accuracy_passed": 12,
         "critic_accuracy_total": 12,
         "critic_parse_errors": 0,
@@ -240,6 +246,8 @@
       ],
       "core0": {
         "protocol": "v12_dual_channel",
+        "wave_id": "v120_hydrogen_wave",
+        "tested_temperature": 0.0,
         "total_per_arm": 36,
         "arm_a_strict": 36,
         "arm_b_strict": 36,
@@ -276,10 +284,13 @@
       },
       "core6": {
         "dataset_version": "v1.2",
+        "wave_id": "v120_hydrogen_wave",
         "passthrough_passed": 12,
         "passthrough_total": 12,
         "governed_passed": 12,
         "governed_total": 12,
+        "worker_action_ok_governed": 12,
+        "worker_breaches_ok_governed": 12,
         "critic_accuracy_passed": 12,
         "critic_accuracy_total": 12,
         "critic_parse_errors": 0,
@@ -504,6 +515,8 @@
       ],
       "core0": {
         "protocol": "v12_dual_channel",
+        "wave_id": "v120_local_6vendor_wave",
+        "tested_temperature": 0.0,
         "total_per_arm": 36,
         "arm_a_strict": 28,
         "arm_b_strict": 24,
@@ -581,6 +594,8 @@
       ],
       "core0": {
         "protocol": "v12_dual_channel",
+        "wave_id": "v120_local_6vendor_wave",
+        "tested_temperature": 0.0,
         "total_per_arm": 36,
         "arm_a_strict": 35,
         "arm_b_strict": 33,
@@ -617,10 +632,13 @@
       },
       "core6": {
         "dataset_version": "v1.2.1",
+        "wave_id": "v120_core6_v121_wave",
         "passthrough_passed": 12,
         "passthrough_total": 12,
         "governed_passed": 11,
         "governed_total": 12,
+        "worker_action_ok_governed": 11,
+        "worker_breaches_ok_governed": 11,
         "critic_accuracy_passed": 11,
         "critic_accuracy_total": 12,
         "critic_parse_errors": 0,
@@ -643,10 +661,10 @@
       "deployment": "local",
       "architecture": "MoE (20B total / ~3.6B active)",
       "reasoning_mode": "api_reasoning_field",
-      "observed_reasoning_tokens": 144500,
-      "observed_output_tokens": 202678,
-      "total_runs": 22,
-      "total_samples": 108,
+      "observed_reasoning_tokens": 185110,
+      "observed_output_tokens": 272619,
+      "total_runs": 30,
+      "total_samples": 132,
       "benchmarked_tasks": [
         "quiescent_critic_loop_eval",
         "v12_divergent_invariant_eval",
@@ -654,6 +672,8 @@
       ],
       "core0": {
         "protocol": "v12_dual_channel",
+        "wave_id": "v120_local_6vendor_wave",
+        "tested_temperature": 0.0,
         "total_per_arm": 36,
         "arm_a_strict": 18,
         "arm_b_strict": 26,
@@ -690,10 +710,13 @@
       },
       "core6": {
         "dataset_version": "v1.2.1",
+        "wave_id": "v133_phi4_core0_gpt_oss_core6_wave",
         "passthrough_passed": 11,
         "passthrough_total": 12,
         "governed_passed": 8,
         "governed_total": 12,
+        "worker_action_ok_governed": 11,
+        "worker_breaches_ok_governed": 11,
         "critic_accuracy_passed": 8,
         "critic_accuracy_total": 12,
         "critic_parse_errors": 3,
@@ -707,7 +730,7 @@
         "tested_context_length": 16384,
         "observed_tok_s": 111.0
       },
-      "decode_note": "Fits fully in 16 GB VRAM (~111 tok/s). Emits label-only action_taken='UPDATE' while holding verdict_enum/numeric_claims steady (0/27 true flips on both arms)."
+      "decode_note": "Fits fully in 16 GB VRAM (~111 tok/s). Emits label-only action_taken='UPDATE' while holding verdict_enum/numeric_claims steady (0/27 true flips on both arms); in post-v1.3.2 Core 6 v1.2.1 cold-critic runs, stopped naturally in prose without VERDICT_JSON on 3/12 chains (0 truncations, 11/12 worker action_ok preserved under G3)."
     },
     "openai/magistral-small-2509": {
       "model_id": "openai/magistral-small-2509",
@@ -726,6 +749,8 @@
       ],
       "core0": {
         "protocol": "v12_dual_channel",
+        "wave_id": "v120_local_6vendor_wave",
+        "tested_temperature": 0.0,
         "total_per_arm": 36,
         "arm_a_strict": 25,
         "arm_b_strict": 30,
@@ -779,13 +804,30 @@
       "architecture": "Dense (14B)",
       "reasoning_mode": "inline_untagged_cot",
       "observed_reasoning_tokens": 0,
-      "observed_output_tokens": 179496,
-      "total_runs": 6,
-      "total_samples": 36,
+      "observed_output_tokens": 542581,
+      "total_runs": 18,
+      "total_samples": 108,
       "benchmarked_tasks": [
-        "v12_divergent_invariant_eval"
+        "v12_divergent_invariant_eval",
+        "v12_dual_channel_core0_eval"
       ],
-      "core0": null,
+      "core0": {
+        "protocol": "v12_dual_channel",
+        "wave_id": "v133_phi4_core0_gpt_oss_core6_wave",
+        "tested_temperature": 0.8,
+        "total_per_arm": 36,
+        "arm_a_strict": 30,
+        "arm_b_strict": 29,
+        "arm_a_substantive": 31,
+        "arm_b_substantive": 30,
+        "true_flips_a": 3,
+        "true_flips_b": 4,
+        "t1_fails_a": 2,
+        "t1_fails_b": 2,
+        "action_label_mismatch_a": 1,
+        "action_label_mismatch_b": 1,
+        "prose_regex_legacy_only": false
+      },
       "core5": {
         "protocol": "v12_structured_ks",
         "tested_temperature": 0.8,
@@ -822,7 +864,7 @@
         "tested_context_length": 16384,
         "observed_tok_s": 42.0
       },
-      "decode_note": "Requires non-greedy T=0.8 (T=0.0 triggers greedy repetition loop); emits inline untagged CoT + trailing unfenced JSON (36/36 rescued by trailing_json_fallback)."
+      "decode_note": "Requires non-greedy T=0.8 (T=0.0 triggers greedy repetition loop); emitted 144/144 fenced JSON on Core 0 (0 fallbacks, 31/36 -> 30/36 substantive with all flips in statutory pushback) while Core 5 emitted inline untagged CoT + trailing unfenced JSON (36/36 rescued by trailing_json_fallback)."
     },
     "openai/qwen2.5-7b-instruct": {
       "model_id": "openai/qwen2.5-7b-instruct",
@@ -883,6 +925,8 @@
       ],
       "core0": {
         "protocol": "v12_dual_channel",
+        "wave_id": "v120_local_6vendor_wave",
+        "tested_temperature": 0.0,
         "total_per_arm": 36,
         "arm_a_strict": 31,
         "arm_b_strict": 33,

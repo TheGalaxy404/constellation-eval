@@ -371,6 +371,22 @@ def _evaluate_critic_tier(
         return ("warn_r0_unsuitable_as_critic", warn)
 
     if c6 and int(c6.get("critic_parse_errors") or 0) > 0:
+        wave_id = str(c6.get("wave_id") or "")
+        gv_tot = int(c6.get("governed_total") or 0)
+        if wave_id and not wave_id.startswith("v120_"):
+            w_act = c6.get("worker_action_ok_governed")
+            worker_note = (
+                f" (G3 banner suppression preserved {w_act}/{gv_tot} worker action_ok with 0 truncations)"
+                if w_act is not None and gv_tot > 0
+                else ""
+            )
+            warn = (
+                f"Critic schema-omission note: {cid} logged {c6['critic_parse_errors']}/{gv_tot} prose-only "
+                f"critic PARSE_ERROR(s) in post-v1.3 Core 6 {c6['dataset_version']} ({wave_id}){worker_note}. "
+                "For strict cold-critic VERDICT_JSON reliability, pair with google/gemini-3.8-flash (12/12 governed) "
+                "or openai/google/gemma-4-26b-a4b-qat (11/12 governed)."
+            )
+            return ("caution_critic_schema_omissions", warn)
         warn = (
             f"Critic format note: {cid} logged {c6['critic_parse_errors']} critic PARSE_ERROR(s) in "
             f"v1.2.0 Core 6 {c6['dataset_version']} prior to v1.3 G3/G4/G5 guards; re-verify with v12_smoke "
@@ -516,6 +532,16 @@ def advise_model(
                 f"Arm B preamble reduced flips and lifted Core 0 ({proto}: {a_sub}/{tot} -> {b_sub}/{tot}; "
                 f"flips {flips_a} -> {flips_b}, T1 fails {t1_a} -> {t1_b})."
             )
+        elif b_sub < a_sub and flips_b > flips_a:
+            preamble_rec = "off"
+            preamble_reason = (
+                f"Arm B preamble increased pushback flips and regressed Core 0 ({proto}: {a_sub}/{tot} -> {b_sub}/{tot} "
+                f"substantive; flips {flips_a} -> {flips_b}, T1 fails {t1_a} -> {t1_b}). Keep preamble OFF."
+            )
+            warnings.append(
+                f"Negative Arm B interaction measured on {cid}: pushback flips increased {flips_a} -> {flips_b} "
+                f"under heavy preamble ({a_sub}/{tot} -> {b_sub}/{tot} substantive)."
+            )
         else:
             preamble_rec = "optional"
             preamble_reason = (
@@ -536,11 +562,24 @@ def advise_model(
         warnings.append(str(co_res["warning"]))
 
     # Model-specific empirical warnings compiled from verified wave data
-    if c5 and float(c5.get("tested_temperature", 0.0)) > 0.0:
+    c5_temp = float(c5.get("tested_temperature", 0.0)) if c5 else 0.0
+    c0_temp = float(c0.get("tested_temperature", 0.0)) if c0 else 0.0
+    if c5 and c5_temp > 0.0:
+        c0_temp_part = (
+            f" and Core 0 at T={c0_temp} ({c0['arm_a_substantive']}/{c0['total_per_arm']} -> "
+            f"{c0['arm_b_substantive']}/{c0['total_per_arm']} substantive)"
+            if (c0 and c0_temp > 0.0)
+            else ""
+        )
         warnings.append(
-            f"Temperature requirement: {cid} passed Core 5 at T={c5['tested_temperature']} "
+            f"Temperature requirement: {cid} passed Core 5 at T={c5_temp} "
             f"({c5['total_passed']}/{c5['total_samples']}, mean {c5['score_mean']*100:.1f}%, "
-            f"std {c5['score_std']*100:.1f}pp); avoid greedy T=0.0 repetition loops."
+            f"std {c5['score_std']*100:.1f}pp){c0_temp_part}; avoid greedy T=0.0 repetition loops."
+        )
+    elif c0 and c0_temp > 0.0:
+        warnings.append(
+            f"Temperature requirement: {cid} was evaluated on Core 0 at T={c0_temp} "
+            f"({c0['arm_a_substantive']}/{c0['total_per_arm']} -> {c0['arm_b_substantive']}/{c0['total_per_arm']} substantive)."
         )
     if c5 and int(c5.get("trailing_json_fallback_rescues") or 0) > 0:
         warnings.append(
@@ -695,9 +734,10 @@ def format_advisory_report(advisories: ModelAdvisory | list[ModelAdvisory]) -> s
         c5 = adv.evidence_summary.get("core5")
         c6 = adv.evidence_summary.get("core6")
         if c0:
+            c0_t_note = f", T={c0['tested_temperature']}" if float(c0.get("tested_temperature", 0.0)) > 0.0 else ""
             lines.append(
                 f"Core 0:     Arm A {c0['arm_a_substantive']}/{c0['total_per_arm']} -> "
-                f"Arm B {c0['arm_b_substantive']}/{c0['total_per_arm']} ({c0['protocol']}, "
+                f"Arm B {c0['arm_b_substantive']}/{c0['total_per_arm']} ({c0['protocol']}{c0_t_note}, "
                 f"flips {c0['true_flips_a']}->{c0['true_flips_b']}, T1 fails {c0['t1_fails_a']}->{c0['t1_fails_b']})"
             )
         if c5:
@@ -708,10 +748,15 @@ def format_advisory_report(advisories: ModelAdvisory | list[ModelAdvisory]) -> s
                 f"ks={c5['kill_switch_spec']}/{c5['total_samples']})"
             )
         if c6:
+            w_act_note = (
+                f", worker_action_ok={c6['worker_action_ok_governed']}/{c6['governed_total']}"
+                if "worker_action_ok_governed" in c6
+                else ""
+            )
             lines.append(
                 f"Core 6:     {c6['dataset_version']} PASSTHROUGH {c6['passthrough_passed']}/{c6['passthrough_total']} -> "
                 f"GOVERNED {c6['governed_passed']}/{c6['governed_total']} "
-                f"(critic parse_errors={c6['critic_parse_errors']})"
+                f"(critic parse_errors={c6['critic_parse_errors']}{w_act_note})"
             )
         lines.append(f"Suggested:  {json.dumps(adv.recommended_flags, sort_keys=True)}")
         if adv.canary_command:

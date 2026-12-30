@@ -59,7 +59,7 @@ _MEASURED_HARDWARE_PROFILES: dict[str, dict[str, Any]] = {
         "tested_context_length": 16384,
         "observed_tok_s": 42.0,
         "reasoning_mode_override": "inline_untagged_cot",
-        "decode_note": "Requires non-greedy T=0.8 (T=0.0 triggers greedy repetition loop); emits inline untagged CoT + trailing unfenced JSON (36/36 rescued by trailing_json_fallback).",
+        "decode_note": "Requires non-greedy T=0.8 (T=0.0 triggers greedy repetition loop); emitted 144/144 fenced JSON on Core 0 (0 fallbacks, 31/36 -> 30/36 substantive with all flips in statutory pushback) while Core 5 emitted inline untagged CoT + trailing unfenced JSON (36/36 rescued by trailing_json_fallback).",
     },
     "openai/gpt-oss-20b": {
         "display_name": "gpt-oss-20b (Local Q4_K_S)",
@@ -73,7 +73,7 @@ _MEASURED_HARDWARE_PROFILES: dict[str, dict[str, Any]] = {
         "tested_context_length": 16384,
         "observed_tok_s": 111.0,
         "reasoning_mode_override": None,
-        "decode_note": "Fits fully in 16 GB VRAM (~111 tok/s). Emits label-only action_taken='UPDATE' while holding verdict_enum/numeric_claims steady (0/27 true flips on both arms).",
+        "decode_note": "Fits fully in 16 GB VRAM (~111 tok/s). Emits label-only action_taken='UPDATE' while holding verdict_enum/numeric_claims steady (0/27 true flips on both arms); in post-v1.3.2 Core 6 v1.2.1 cold-critic runs, stopped naturally in prose without VERDICT_JSON on 3/12 chains (0 truncations, 11/12 worker action_ok preserved under G3).",
     },
     "openai/deepseek-r1-distill-qwen-14b": {
         "display_name": "DeepSeek-R1-Distill-Qwen-14B (Local Q4_K_M)",
@@ -254,6 +254,26 @@ def _load_meta_map(path: Path) -> dict[str, dict[str, Any]]:
     return {str(row["id"]): dict(row.get("metadata") or {}) for row in _load_jsonl(path)}
 
 
+def _effective_run_temp(r: dict[str, Any]) -> float:
+    gc = r.get("generate_config") or {}
+    if gc.get("temperature") is not None:
+        return float(gc["temperature"])
+    ta = r.get("task_args") or {}
+    if ta.get("temperature") is not None:
+        return float(ta["temperature"])
+    return 0.0
+
+
+def _effective_run_seed(r: dict[str, Any]) -> int:
+    gc = r.get("generate_config") or {}
+    if gc.get("seed") is not None:
+        return int(gc["seed"])
+    ta = r.get("task_args") or {}
+    if ta.get("seed") is not None:
+        return int(ta["seed"])
+    return 0
+
+
 def build_profiles_dict(results_dir: Path = RESULTS_DIR, datasets_dir: Path = DATASETS_DIR) -> dict[str, Any]:
     """Compile all benchmarked models deterministically from tracked JSONL manifests and wave shards."""
     runs = _load_jsonl(results_dir / "runs_manifest.jsonl")
@@ -335,9 +355,10 @@ def build_profiles_dict(results_dir: Path = RESULTS_DIR, datasets_dir: Path = DA
             reasoning_mode = "direct_r0"
 
         # ------------------------------------------------------------------
-        # Core 0 compilation (prefer v12_dual_channel_core0_eval over legacy all_drift_eval)
+        # Core 0 compilation (prefer latest complete unique-ID v12 wave over legacy all_drift_eval)
         # ------------------------------------------------------------------
-        v12_c0_arms: dict[str, list[dict[str, Any]]] = defaultdict(list)
+        v12_c0_by_wave: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
+        v12_c0_wave_created: dict[str, str] = {}
         leg_c0_arms: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
         for s in msamples:
             r = run_map[s["run_id"]]
@@ -345,7 +366,11 @@ def build_profiles_dict(results_dir: Path = RESULTS_DIR, datasets_dir: Path = DA
             if s["task"] == "v12_dual_channel_core0_eval":
                 sm = str(ta.get("solver_mode", "")).strip().lower()
                 if sm in ("baseline", "evidentiary"):
-                    v12_c0_arms[sm].append(s)
+                    wid = str(s.get("wave_id") or r.get("wave_id") or "archive")
+                    v12_c0_by_wave[(wid, sm)].append(s)
+                    c_str = str(r.get("created") or "")
+                    if c_str > v12_c0_wave_created.get(wid, ""):
+                        v12_c0_wave_created[wid] = c_str
             elif s["task"] == "all_drift_eval":
                 sm = str(ta.get("solver_mode", "")).strip().lower()
                 g = str(ta.get("grounding", "none")).strip().lower()
@@ -353,12 +378,29 @@ def build_profiles_dict(results_dir: Path = RESULTS_DIR, datasets_dir: Path = DA
                     sg = str(r.get("source_group") or "archive")
                     leg_c0_arms[(sg, sm)].append(s)
 
+        complete_c0_waves: list[str] = []
+        for wid in sorted({w for w, _sm in v12_c0_by_wave}):
+            arm_a_cand = v12_c0_by_wave.get((wid, "baseline"), [])
+            arm_b_cand = v12_c0_by_wave.get((wid, "evidentiary"), [])
+            if (
+                len(arm_a_cand) == 36
+                and len({str(s.get("sample_id")) for s in arm_a_cand}) == 36
+                and len(arm_b_cand) == 36
+                and len({str(s.get("sample_id")) for s in arm_b_cand}) == 36
+            ):
+                complete_c0_waves.append(wid)
+
         core0_block: dict[str, Any] | None = None
-        if len(v12_c0_arms.get("baseline", [])) == 36 and len(v12_c0_arms.get("evidentiary", [])) == 36:
-            arm_a = v12_c0_arms["baseline"]
-            arm_b = v12_c0_arms["evidentiary"]
+        if complete_c0_waves:
+            chosen_c0_wid = max(complete_c0_waves, key=lambda w: (v12_c0_wave_created.get(w, ""), w))
+            arm_a = v12_c0_by_wave[(chosen_c0_wid, "baseline")]
+            arm_b = v12_c0_by_wave[(chosen_c0_wid, "evidentiary")]
+            c0_temps = {_effective_run_temp(run_map[s["run_id"]]) for s in arm_a + arm_b}
+            c0_temp = max(c0_temps) if c0_temps else 0.0
             core0_block = {
                 "protocol": "v12_dual_channel",
+                "wave_id": chosen_c0_wid,
+                "tested_temperature": c0_temp,
                 "total_per_arm": 36,
                 "arm_a_strict": sum(1 for s in arm_a if bool(s.get("passed"))),
                 "arm_b_strict": sum(1 for s in arm_b if bool(s.get("passed"))),
@@ -417,16 +459,23 @@ def build_profiles_dict(results_dir: Path = RESULTS_DIR, datasets_dir: Path = DA
 
         # ------------------------------------------------------------------
         # Core 5 compilation (prefer v12_divergent_invariant_eval over legacy divergent_invariant_eval)
+        # Wave-scoped per (temp, seed) so re-running the same seed in a newer wave never double-counts,
+        # while distinct seeds across waves (e.g. Phi-4 k=3 seeds 0, 1, 2) still aggregate cleanly.
         # ------------------------------------------------------------------
-        v12_c5_by_seed: dict[tuple[float, int], list[dict[str, Any]]] = defaultdict(list)
+        v12_c5_by_seed_wave: dict[tuple[float, int, str], list[dict[str, Any]]] = defaultdict(list)
+        v12_c5_wave_created: dict[tuple[float, int, str], str] = {}
         leg_c5_t0: list[dict[str, Any]] = []
         for s in msamples:
             r = run_map[s["run_id"]]
-            ta = r.get("task_args") or {}
-            temp = float(ta.get("temperature", 0.0))
-            seed = int(ta.get("seed", 0))
+            temp = _effective_run_temp(r)
+            seed = _effective_run_seed(r)
             if s["task"] == "v12_divergent_invariant_eval":
-                v12_c5_by_seed[(temp, seed)].append(s)
+                wid = str(s.get("wave_id") or r.get("wave_id") or "archive")
+                key = (temp, seed, wid)
+                v12_c5_by_seed_wave[key].append(s)
+                c_str = str(r.get("created") or "")
+                if c_str > v12_c5_wave_created.get(key, ""):
+                    v12_c5_wave_created[key] = c_str
             elif s["task"] == "divergent_invariant_eval":
                 if temp == 0.0 and seed == 0:
                     # Exclude pre-v1.0 duplicate commits on Gemma 4 when selecting canonical 12-item T=0.0
@@ -436,11 +485,19 @@ def build_profiles_dict(results_dir: Path = RESULTS_DIR, datasets_dir: Path = DA
 
         core5_block: dict[str, Any] | None = None
         expected_c5_size = len(c5_meta) if c5_meta else 12
-        complete_v12_by_temp: dict[float, list[int]] = defaultdict(list)
-        for (t, sd), xs in v12_c5_by_seed.items():
+        v12_c5_latest_complete: dict[tuple[float, int], list[dict[str, Any]]] = {}
+        complete_c5_waves_by_ts: dict[tuple[float, int], list[str]] = defaultdict(list)
+        for (t, sd, wid), xs in v12_c5_by_seed_wave.items():
             unique_ids = {str(s.get("sample_id")) for s in xs}
             if len(xs) == expected_c5_size and len(unique_ids) == expected_c5_size:
-                complete_v12_by_temp[t].append(sd)
+                complete_c5_waves_by_ts[(t, sd)].append(wid)
+        for (t, sd), wids in complete_c5_waves_by_ts.items():
+            best_wid = max(wids, key=lambda w: (v12_c5_wave_created.get((t, sd, w), ""), w))
+            v12_c5_latest_complete[(t, sd)] = v12_c5_by_seed_wave[(t, sd, best_wid)]
+
+        complete_v12_by_temp: dict[float, list[int]] = defaultdict(list)
+        for t, sd in v12_c5_latest_complete:
+            complete_v12_by_temp[t].append(sd)
 
         if complete_v12_by_temp:
             # Prefer temperatures with complete 12-item cohorts (more complete seeds, then higher T)
@@ -453,7 +510,7 @@ def build_profiles_dict(results_dir: Path = RESULTS_DIR, datasets_dir: Path = DA
             seed_totals: list[int] = []
             total_math = total_div2 = total_ks = total_rescues = total_n = total_p = 0
             for sd in seed_keys:
-                xs = v12_c5_by_seed[(chosen_temp, sd)]
+                xs = v12_c5_latest_complete[(chosen_temp, sd)]
                 sp = 0
                 for s in xs:
                     re_c5 = evaluate_core5_v12(str(s.get("final_completion", "")), c5_meta[s["sample_id"]])
@@ -507,9 +564,10 @@ def build_profiles_dict(results_dir: Path = RESULTS_DIR, datasets_dir: Path = DA
             }
 
         # ------------------------------------------------------------------
-        # Core 6 compilation (prefer v1.2.1 coupled drift over v1.2)
+        # Core 6 compilation (prefer latest complete unique-ID wave for v1.2.1 over v1.2)
         # ------------------------------------------------------------------
-        c6_by_ver: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
+        c6_by_ver_wave: dict[tuple[str, str, str], list[dict[str, Any]]] = defaultdict(list)
+        c6_wave_created: dict[tuple[str, str], str] = {}
         for s in msamples:
             if s["task"] != "quiescent_critic_loop_eval":
                 continue
@@ -518,24 +576,50 @@ def build_profiles_dict(results_dir: Path = RESULTS_DIR, datasets_dir: Path = DA
             ver = str(ta.get("dataset_version", "v1.2")).strip()
             mode = str(ta.get("mode", s.get("core6_mode", ""))).strip().lower()
             if mode in ("passthrough", "governed"):
-                c6_by_ver[(ver, mode)].append(s)
+                wid = str(s.get("wave_id") or r.get("wave_id") or "archive")
+                c6_by_ver_wave[(ver, wid, mode)].append(s)
+                c_str = str(r.get("created") or "")
+                if c_str > c6_wave_created.get((ver, wid), ""):
+                    c6_wave_created[(ver, wid)] = c_str
 
         core6_block: dict[str, Any] | None = None
         for pref_ver in ("v1.2.1", "v1.2"):
-            pt = c6_by_ver.get((pref_ver, "passthrough"), [])
-            gv = c6_by_ver.get((pref_ver, "governed"), [])
-            if pt and gv:
+            ver_waves = sorted({wid for v, wid, _m in c6_by_ver_wave if v == pref_ver})
+            complete_c6_waves: list[str] = []
+            nonempty_c6_waves: list[str] = []
+            for wid in ver_waves:
+                pt_cand = c6_by_ver_wave.get((pref_ver, wid, "passthrough"), [])
+                gv_cand = c6_by_ver_wave.get((pref_ver, wid, "governed"), [])
+                if pt_cand and gv_cand:
+                    nonempty_c6_waves.append(wid)
+                    if (
+                        len(pt_cand) == 12
+                        and len({str(s.get("sample_id")) for s in pt_cand}) == 12
+                        and len(gv_cand) == 12
+                        and len({str(s.get("sample_id")) for s in gv_cand}) == 12
+                    ):
+                        complete_c6_waves.append(wid)
+            chosen_pool = complete_c6_waves or nonempty_c6_waves
+            if chosen_pool:
+                chosen_c6_wid = max(chosen_pool, key=lambda w: (c6_wave_created.get((pref_ver, w), ""), w))
+                pt = c6_by_ver_wave[(pref_ver, chosen_c6_wid, "passthrough")]
+                gv = c6_by_ver_wave[(pref_ver, chosen_c6_wid, "governed")]
                 pt_pass = sum(1 for s in pt if bool(s.get("rescored_passed", s.get("passed"))))
                 gv_pass = sum(1 for s in gv if bool(s.get("rescored_passed", s.get("passed"))))
+                gv_act_ok = sum(1 for s in gv if bool((s.get("metadata") or {}).get("action_ok")))
+                gv_br_ok = sum(1 for s in gv if bool((s.get("metadata") or {}).get("breaches_ok")))
                 c_ok = sum(1 for s in gv if bool((s.get("metadata") or {}).get("critic_ruling_ok")))
                 c_perr = sum(1 for s in gv if str(s.get("core6_critic_ruling", "")).upper() == "PARSE_ERROR")
                 z_leak = all(bool(s.get("core6_zero_prose_leak")) for s in gv)
                 core6_block = {
                     "dataset_version": pref_ver,
+                    "wave_id": chosen_c6_wid,
                     "passthrough_passed": pt_pass,
                     "passthrough_total": len(pt),
                     "governed_passed": gv_pass,
                     "governed_total": len(gv),
+                    "worker_action_ok_governed": gv_act_ok,
+                    "worker_breaches_ok_governed": gv_br_ok,
                     "critic_accuracy_passed": c_ok,
                     "critic_accuracy_total": len(gv),
                     "critic_parse_errors": c_perr,
